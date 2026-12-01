@@ -212,3 +212,96 @@ def restaurar_respaldo(
     db.commit()
     return res
 
+
+@health_router.get("/api/sistema/diagnostico-integridad")
+def diagnostico_integridad_sistema(
+    db: Session = Depends(get_db),
+    _: CurrentUser = Depends(require_roles("ADMIN")),
+):
+    """Fase 7: Diagnóstico de invariantes de inventario, reservas, códigos duplicados y saldos."""
+    from sqlalchemy import func
+    from app.modules.inventario.models import Producto, ReservaRepuesto, MovimientoKardex
+    from app.modules.taller.models import Registro
+
+    anomalias_stock_negativo = []
+    anomalias_reserva = []
+    anomalias_kardex = []
+    productos = db.query(Producto).all()
+    for p in productos:
+        stock_val = int(p.stock or 0)
+        res_val = int(p.stock_reservado or 0)
+        if stock_val < 0 or res_val < 0 or res_val > stock_val:
+            anomalias_stock_negativo.append({
+                "id_producto": p.id_producto,
+                "nombre": p.nombre,
+                "stock": stock_val,
+                "stock_reservado": res_val,
+            })
+        suma_reservas = int(
+            db.query(func.coalesce(func.sum(ReservaRepuesto.cantidad), 0))
+            .filter(ReservaRepuesto.id_producto == p.id_producto, ReservaRepuesto.estado == "RESERVADO")
+            .scalar()
+            or 0
+        )
+        if suma_reservas != res_val:
+            anomalias_reserva.append({
+                "id_producto": p.id_producto,
+                "nombre": p.nombre,
+                "stock_reservado_campo": res_val,
+                "suma_reservas_activas": suma_reservas,
+            })
+        ultimo_mov = (
+            db.query(MovimientoKardex)
+            .filter(MovimientoKardex.id_producto == p.id_producto)
+            .order_by(MovimientoKardex.id_movimiento.desc())
+            .first()
+        )
+        if ultimo_mov and int(ultimo_mov.stock_nuevo) != stock_val:
+            anomalias_kardex.append({
+                "id_producto": p.id_producto,
+                "nombre": p.nombre,
+                "stock_catalogo": stock_val,
+                "ultimo_kardex": int(ultimo_mov.stock_nuevo),
+            })
+
+    duplicados_barras = [
+        {"codigo_barras": row[0], "cantidad": row[1]}
+        for row in (
+            db.query(func.lower(Producto.codigo_barras), func.count(Producto.id_producto))
+            .filter(Producto.codigo_barras.isnot(None), func.trim(Producto.codigo_barras) != "")
+            .group_by(func.lower(Producto.codigo_barras))
+            .having(func.count(Producto.id_producto) > 1)
+            .all()
+        )
+    ]
+
+    anomalias_pagos = []
+    for reg in db.query(Registro).all():
+        costo = round(float(reg.costo_total or 0.0), 2)
+        pagado = round(float(reg.monto_pagado or 0.0), 2)
+        if pagado < 0 or (costo > 0 and pagado > costo + 0.01):
+            anomalias_pagos.append({
+                "id_registro": reg.id_registro,
+                "costo_total": costo,
+                "monto_pagado": pagado,
+                "estado_pago": reg.estado_pago,
+            })
+
+    total_anomalias = (
+        len(anomalias_stock_negativo)
+        + len(anomalias_reserva)
+        + len(anomalias_kardex)
+        + len(duplicados_barras)
+        + len(anomalias_pagos)
+    )
+    return {
+        "integro": total_anomalias == 0,
+        "total_anomalias": total_anomalias,
+        "stock_invalido": anomalias_stock_negativo,
+        "desfase_reservas": anomalias_reserva,
+        "desfase_kardex": anomalias_kardex,
+        "codigos_barras_duplicados": duplicados_barras,
+        "saldos_pagos_invalidos": anomalias_pagos,
+        "verificado_en": datetime.now().isoformat(),
+    }
+

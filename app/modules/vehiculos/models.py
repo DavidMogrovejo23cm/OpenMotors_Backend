@@ -17,6 +17,8 @@ class Vehiculo(Base):
     tipo_vehiculo = Column("tipo_vehiculo", String(100), nullable=True)
     kilometraje = Column("kilometraje", Integer, nullable=True, default=0)
     cilindraje = Column("cilindraje", Integer, nullable=True, default=1600)
+    color = Column("color", String(60), nullable=True)
+    vin = Column("vin", String(50), nullable=True)
     id_usuario = Column("id_usuario", Integer, ForeignKey("usuarios.id_usuario", ondelete="CASCADE"), nullable=False, index=True)
     ruta_imagen_vehiculo = Column("ruta_imagen_vehiculo", String(500), nullable=True)
 
@@ -42,6 +44,8 @@ class Vehiculo(Base):
             "tipoVehiculo": self.tipo_vehiculo,
             "kilometraje": self.kilometraje if self.kilometraje is not None else 0,
             "cilindraje": self.cilindraje if self.cilindraje is not None else 150,
+            "color": self.color,
+            "vin": self.vin,
             "id_usuario": self.id_usuario,
             "idUsuario": self.id_usuario,
             "ruta_imagen_vehiculo": self.ruta_imagen_vehiculo,

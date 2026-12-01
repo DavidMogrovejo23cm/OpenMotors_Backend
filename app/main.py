@@ -52,7 +52,10 @@ from app.modules.taller.router import (
     presupuestos_router,
     reparaciones_router,
     entregas_router,
+    seguimiento_router,
+    notificaciones_router,
 )
+from app.shared.archivos_router import archivos_router
 from app.modules.combustible.router import combustible_router
 from app.modules.finanzas.router import pagos_router, finanzas_router, caja_router
 from app.modules.personal.router import personal_router
@@ -119,16 +122,22 @@ def _is_public_route(method: str, path: str) -> bool:
         return True
 
 
-    # Permitir lectura pública de catálogo de roles
-    if method == "GET" and path in ("/api/rol", "/api/rol/"):
+    # Permitir lectura pública de catálogo de roles y sugerencia de nombre de usuario en registro
+    if method == "GET" and path in ("/api/rol", "/api/rol/", "/api/usuarios/sugerir-usuario"):
         return True
 
     public_prefixes = (
         "/api/usuarios/recuperacion/",
+        "/api/seguimiento/",
         "/images/",
-        "/static/",
     )
-    return any(path.startswith(pref) for pref in public_prefixes)
+    if any(path.startswith(pref) for pref in public_prefixes):
+        return True
+    # Permitir paso hacia el handler de archivos privados solo cuando se envía firma o token en query;
+    # el handler valida criptográficamente la firma o el JWT y nunca sirve archivos sin autorización.
+    if method == "GET" and (path.startswith("/api/archivos/") or path.startswith("/static/uploads/")):
+        return True
+    return False
 
 
 def _cors_response(response: JSONResponse, request: Request) -> JSONResponse:
@@ -199,9 +208,10 @@ if os.path.exists(legacy_logo) and not os.path.exists(target_logo):
     shutil.copyfile(legacy_logo, target_logo)
 
 app.mount("/images", StaticFiles(directory=images_dir), name="images")
-app.mount("/static", StaticFiles(directory=static_dir), name="static")
+# P0-06: static/uploads ya NO se expone de forma pública; se sirve con autenticación o firma vía archivos_router.
 
 # Registrar todos los routers de dominio
+app.include_router(archivos_router, dependencies=[Depends(authorize_request)])
 app.include_router(herramientas_router, dependencies=[Depends(authorize_request)])
 app.include_router(rol_router, dependencies=[Depends(authorize_request)])
 app.include_router(usuario_rol_router, dependencies=[Depends(authorize_request)])
@@ -229,6 +239,8 @@ app.include_router(recepciones_router, dependencies=[Depends(authorize_request)]
 app.include_router(presupuestos_router, dependencies=[Depends(authorize_request)])
 app.include_router(reparaciones_router, dependencies=[Depends(authorize_request)])
 app.include_router(entregas_router, dependencies=[Depends(authorize_request)])
+app.include_router(seguimiento_router, dependencies=[Depends(authorize_request)])
+app.include_router(notificaciones_router, dependencies=[Depends(authorize_request)])
 app.include_router(combustible_router, dependencies=[Depends(authorize_request)])
 app.include_router(pagos_router, dependencies=[Depends(authorize_request)])
 app.include_router(finanzas_router, dependencies=[Depends(authorize_request)])

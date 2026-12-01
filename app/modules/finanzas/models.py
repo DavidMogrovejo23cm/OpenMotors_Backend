@@ -36,6 +36,34 @@ class PagoEmpleado(Base):
     categoria = Column("categoria", String(100), nullable=True)
     monto = Column("monto", Float, nullable=False, default=0.0)
     notas = Column("notas", String(500), nullable=True)
+    periodo_cubierto = Column("periodo_cubierto", String(100), nullable=True)
+    periodo_inicio = Column("periodo_inicio", Date, nullable=True)
+    periodo_fin = Column("periodo_fin", Date, nullable=True)
+    metodo_pago = Column("metodo_pago", String(40), nullable=True)
+    beneficiario = Column("beneficiario", String(150), nullable=True)
+    comprobante_ref = Column("comprobante_ref", String(150), nullable=True)
+    id_movimiento_kardex = Column(
+        "id_movimiento_kardex",
+        Integer,
+        ForeignKey("movimientos_kardex.id_movimiento", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    id_usuario_registro = Column(
+        "id_usuario_registro",
+        Integer,
+        ForeignKey("usuarios.id_usuario", ondelete="SET NULL"),
+        nullable=True,
+    )
+    anulado = Column("anulado", Boolean, nullable=False, default=False, index=True)
+    motivo_anulacion = Column("motivo_anulacion", String(300), nullable=True)
+    anulado_por = Column(
+        "anulado_por",
+        Integer,
+        ForeignKey("usuarios.id_usuario", ondelete="SET NULL"),
+        nullable=True,
+    )
+    fecha_anulacion = Column("fecha_anulacion", DateTime, nullable=True)
 
     def to_dict(self) -> dict:
         return {
@@ -48,6 +76,18 @@ class PagoEmpleado(Base):
             "categoria": self.categoria or self.concepto,
             "monto": round(float(self.monto or 0.0), 2),
             "notas": self.notas,
+            "periodo_cubierto": self.periodo_cubierto,
+            "periodo_inicio": self.periodo_inicio.isoformat() if self.periodo_inicio else None,
+            "periodo_fin": self.periodo_fin.isoformat() if self.periodo_fin else None,
+            "metodo_pago": self.metodo_pago,
+            "beneficiario": self.beneficiario,
+            "comprobante_ref": self.comprobante_ref,
+            "id_movimiento_kardex": self.id_movimiento_kardex,
+            "id_usuario_registro": self.id_usuario_registro,
+            "anulado": bool(self.anulado),
+            "motivo_anulacion": self.motivo_anulacion,
+            "anulado_por": self.anulado_por,
+            "fecha_anulacion": self.fecha_anulacion.isoformat() if self.fecha_anulacion else None,
         }
 
 

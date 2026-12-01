@@ -57,7 +57,7 @@ def test_transiciones_fechas_y_pago_independiente(orden):
     assert cambiar(3).status_code == 400  # No entregar sin pagar.
     assert cambiar(1).json()["fecha_completado"] is None  # Reproceso.
     assert cambiar(2).status_code == 200
-    pago = client.post("/api/registros/1/pagos", json={"monto": 100, "id_operacion": "total"}, headers=headers)
+    pago = client.post("/api/registros/1/pagos", json={"monto": 100, "metodo_pago": "EFECTIVO", "id_operacion": "total"}, headers=headers)
     assert pago.status_code == 201
     assert pago.json()["estado"] == 2
     assert pago.json()["estado_pago"] == "PAGADO"
@@ -77,7 +77,7 @@ def test_abonos_auditoria_y_reintento(orden):
         assert res.json()["estado"] == 0
     collision = client.post("/api/registros/1/pagos", json={**payload, "monto": 40}, headers=headers)
     assert collision.status_code == 400
-    res = client.post("/api/registros/1/pagos", json={"monto": 70, "id_operacion": "abono-2"}, headers=headers)
+    res = client.post("/api/registros/1/pagos", json={"monto": 70, "metodo_pago": "EFECTIVO", "id_operacion": "abono-2"}, headers=headers)
     assert res.json()["estado_pago"] == "PAGADO"
     assert res.json()["saldo_pendiente"] == 0
     assert len(res.json()["pagos"]) == 2

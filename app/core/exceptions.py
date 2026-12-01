@@ -73,7 +73,20 @@ def register_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(RequestValidationError)
     async def validation_exception_handler(request: Request, exc: RequestValidationError):
-        errors = exc.errors()
+        import math
+
+        def _sanitizar(obj: Any) -> Any:
+            if isinstance(obj, dict):
+                return {str(k): _sanitizar(v) for k, v in obj.items()}
+            if isinstance(obj, (list, tuple)):
+                return [_sanitizar(v) for v in obj]
+            if isinstance(obj, float) and (math.isnan(obj) or math.isinf(obj)):
+                return str(obj)
+            if isinstance(obj, BaseException):
+                return str(obj)
+            return obj
+
+        errors = _sanitizar(exc.errors())
         first_msg = errors[0].get("msg", "Datos de entrada inválidos") if errors else "Datos inválidos"
         return JSONResponse(
             status_code=status.HTTP_400_BAD_REQUEST,

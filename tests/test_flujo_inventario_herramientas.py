@@ -25,7 +25,7 @@ def test_retirar_reintentar_facturar_y_cobrar_no_duplica_el_consumo(api):
     assert len(client.get("/api/reservas/registro/1",headers=h[2]).json())==1
     request_ok(client,"POST","/api/detalles-factura",h[1],{"id_factura":1,"id_producto":1,"cantidad":1})
     note=request_ok(client,"POST","/api/notas-venta/preparar",h[1],{"id_registro":1,"tarifa_hora_mecanico":0})
-    request_ok(client,"POST",f"/api/notas-venta/{note['id_nota_venta']}/confirmar-pago",h[1],{"monto":10,"id_operacion":"cobro"})
+    request_ok(client,"POST",f"/api/notas-venta/{note['id_nota_venta']}/confirmar-pago",h[1],{"monto":10,"metodo_pago":"EFECTIVO","id_operacion":"cobro"})
     with Session(engine) as db:
         assert db.get(Producto,1).stock==9
         assert db.get(Producto,1).stock_reservado==0
@@ -45,11 +45,11 @@ def test_escanear_antes_de_retirar_y_repetir_operacion_es_seguro(api):
 def test_stock_reservado_y_devoluciones_no_se_pueden_duplicar(api):
     client,h,engine=api
     with Session(engine) as db:db.get(Producto,1).stock_reservado=10;db.commit()
-    payload={"codigo_barras":"123456789","cantidad":1,"id_registro":1,"id_operacion":"sin-stock"}
+    payload={"codigo_barras":"123456789","cantidad":1,"id_registro":1,"id_operacion":"sin-stock","motivo":"Consumo en orden"}
     assert client.post("/api/kardex/salida",headers=h[1],json=payload).status_code==400
     with Session(engine) as db:db.get(Producto,1).stock_reservado=0;db.commit()
     request_ok(client,"POST","/api/kardex/salida",h[1],{**payload,"cantidad":2,"id_operacion":"dos"})
-    refund={"codigo_barras":"123456789","cantidad":1,"id_registro":1,"origen":"DEVOLUCION_TALLER","id_operacion":"devolucion"}
+    refund={"codigo_barras":"123456789","cantidad":1,"id_registro":1,"origen":"DEVOLUCION_TALLER","id_operacion":"devolucion","motivo":"Devolución sobrante"}
     for _ in range(2):request_ok(client,"POST","/api/kardex/entrada",h[1],refund)
     assert client.post("/api/kardex/entrada",headers=h[1],json={**refund,"cantidad":2,"id_operacion":"exceso"}).status_code==400
     assert client.get("/api/productos/1",headers=h[1]).json()["stock"]==9
@@ -57,10 +57,14 @@ def test_stock_reservado_y_devoluciones_no_se_pueden_duplicar(api):
 def test_codigo_de_barras_unico_y_ajuste_auditado(api):
     client,h,engine=api
     assert client.post("/api/productos",headers=h[1],json={"codigo_personal":"OTRO","codigo_barras":"123456789","nombre":"Duplicado","id_categoria":1}).status_code==409
-    result=request_ok(client,"PUT","/api/productos/1",h[1],{"nombre":"Filtro nuevo","stock":12})
-    assert result["nombre"]=="Filtro nuevo" and result["stock"]==12
+    # HU-27: PUT /productos/{id} ya no permite alterar stock directo; se debe usar POST /api/kardex/ajuste
+    assert client.put("/api/productos/1",headers=h[1],json={"nombre":"Filtro nuevo","stock":12}).status_code==400
+    result=request_ok(client,"PUT","/api/productos/1",h[1],{"nombre":"Filtro nuevo"})
+    assert result["nombre"]=="Filtro nuevo"
+    ajuste=request_ok(client,"POST","/api/kardex/ajuste",h[1],{"id_producto":1,"stock_nuevo":12,"motivo":"Conteo físico auditado"})
+    assert ajuste["stock_nuevo"]==12
     assert client.delete("/api/productos/1",headers=h[1]).status_code==409
-    assert any(m["origen"]=="AJUSTE_CATALOGO" for m in client.get("/api/kardex/movimientos",headers=h[1]).json())
+    assert any(m["tipo_movimiento"]=="AJUSTE" for m in client.get("/api/kardex/movimientos",headers=h[1]).json())
 
 def test_herramientas_registro_edicion_consulta_y_permisos(api):
     client,h,_=api
@@ -96,7 +100,7 @@ def test_recorrido_integrado_hasta_la_entrega_y_portal_del_cliente(api):
     assert client.post("/api/entregas",headers=h[1],json={"id_registro":rid,"persona_recibe":"Cliente"}).status_code==400
     note=request_ok(client,"POST","/api/notas-venta/preparar",h[1],{"id_registro":rid,"tarifa_hora_mecanico":0})
     assert note["total"]==30
-    request_ok(client,"POST",f"/api/registros/{rid}/pagos",h[1],{"monto":30,"id_operacion":"pago-integrado"})
+    request_ok(client,"POST",f"/api/registros/{rid}/pagos",h[1],{"monto":30,"metodo_pago":"EFECTIVO","id_operacion":"pago-integrado"})
     delivered=request_ok(client,"POST","/api/entregas",h[1],{"id_registro":rid,"persona_recibe":"Cliente","firma_cliente_entrega":"/static/firma.png","kilometraje_salida":1001})
     assert delivered["estado_orden"]==3
     view=request_ok(client,"GET",f"/api/registros/{rid}/flujo",h[4])

@@ -5,7 +5,11 @@ from app.core.database import get_db
 from app.core.authorization import current_user
 from app.core.access_scope import scoped_query
 
-PUBLIC = {"login", "registro_publico", "solicitar_recuperacion", "validar_token", "restablecer_contrasena", "api_health", "actuator_health", "actuator_info", "listar_roles"}
+PUBLIC = {
+    "login", "registro_publico", "sugerir_usuario", "solicitar_recuperacion", "validar_token", "restablecer_contrasena",
+    "api_health", "actuator_health", "actuator_info", "listar_roles",
+    "obtener_seguimiento_publico", "servir_archivo_privado", "servir_upload_legacy_privado",
+}
 TECH_READ = {"obtener_flujo_orden",
     "listar_vehiculos", "buscar_vehiculo_por_placa", "buscar_vehiculos_por_cedula", "listar_vehiculos_por_usuario", "obtener_vehiculo",
     "listar_registros", "listar_resumen_registros", "listar_registros_por_usuario", "listar_registros_cliente", "listar_registros_encargado", "obtener_historial_cliente", "buscar_registros_por_placa", "buscar_registros_por_nombre", "obtener_registro",
@@ -14,15 +18,16 @@ TECH_READ = {"obtener_flujo_orden",
     "listar_recepciones", "obtener_recepcion", "listar_recepciones_por_vehiculo", "obtener_recepcion_por_registro", "validar_recepcion_proceso_2_1",
     "listar_presupuestos", "obtener_presupuesto", "listar_presupuestos_por_registro", "listar_presupuestos_por_vehiculo",
     "listar_bitacoras_orden", "listar_danos_adicionales_orden", "listar_controles_calidad_orden", "obtener_entrega_por_registro", "listar_entregas_realizadas",
+    "listar_trabajos_orden", "listar_mecanicos_orden", "listar_recomendaciones_orden", "listar_recomendaciones_vehiculo",
     "listar_mantenimientos_vehiculo", "obtener_estado_mantenimiento", "obtener_semaforo_desgaste_proceso_15_1_y_16", "listar_citas_preventivas", "listar_cargas", "listar_cargas_por_vehiculo",
     "listar_todas_rutas", "listar_rutas_por_usuario", "obtener_ruta", "listar_parametros", "obtener_precios_combustible", "obtener_usuario", "obtener_roles_usuario",
 }
 STAFF_READ = {"listar_herramientas", "obtener_herramienta","listar_usuarios", "listar_productos", "obtener_producto", "listar_categorias", "obtener_categoria", "listar_tipos", "obtener_tipo", "obtener_plantilla_8_sistemas", "detectar_placa_ocr", "buscar_dueno_por_imagen", "buscar_historial_por_ocr", "escanear_codigo_repuesto", "listar_alertas_stock_minimo"}
-TECH_WRITE = {"crear_diagnostico", "registrar_avance_reparacion", "reportar_dano_adicional", "registrar_control_calidad", "actualizar_estado_registro", "actualizar_estimacion_orden", "registrar_mantenimiento", "eliminar_mantenimiento", "verificar_y_alertar", "subir_foto_evidencia_diagnostico", "subir_foto_reparacion"}
+TECH_WRITE = {"crear_diagnostico", "registrar_avance_reparacion", "actualizar_bitacora_reparacion", "reportar_dano_adicional", "registrar_control_calidad", "actualizar_estado_registro", "actualizar_estimacion_orden", "crear_trabajo_orden", "actualizar_trabajo_orden", "eliminar_trabajo_orden", "crear_recomendacion_orden", "registrar_mantenimiento", "eliminar_mantenimiento", "verificar_y_alertar", "subir_foto_evidencia_diagnostico", "subir_foto_reparacion"}
 RECEPTION = {"crear_cliente", "crear_cuenta_rapida", "crear_vehiculo", "crear_recepcion", "actualizar_recepcion", "subir_foto_recepcion"}
-INVENTORY_ENTRY = {"crear_producto", "actualizar_producto", "crear_categoria", "actualizar_categoria", "registrar_entrada_kardex", "subir_imagen_producto", "subir_factura_proveedor_movil", "listar_contactos_proveedores", "guardar_contacto_proveedor"}
+INVENTORY_ENTRY = {"crear_producto", "actualizar_producto", "cambiar_estado_producto", "crear_categoria", "actualizar_categoria", "registrar_entrada_kardex", "subir_imagen_producto", "subir_factura_proveedor_movil", "listar_contactos_proveedores", "guardar_contacto_proveedor"}
 INVENTORY_USE = {"registrar_salida_kardex", "reservar_repuesto_individual", "reservar_repuestos_de_presupuesto", "retirar_repuesto_para_instalacion", "listar_reservas_por_orden", "listar_todas_las_reservas"}
-PERSONAL = {"cerrar_sesion", "subir_imagen_perfil", "usar_codigo_referido", "crear_ruta", "actualizar_ruta", "eliminar_ruta", "registrar_carga_combustible", "eliminar_carga_combustible", "agendar_cita_preventiva", "obtener_permisos_usuario", "obtener_perfil_laboral", "listar_horarios_personal", "listar_asistencia_personal"}
+PERSONAL = {"cerrar_sesion", "subir_imagen_perfil", "firmar_archivo_privado", "listar_notificaciones", "marcar_notificacion_leida", "usar_codigo_referido", "crear_ruta", "actualizar_ruta", "eliminar_ruta", "registrar_carga_combustible", "eliminar_carga_combustible", "agendar_cita_preventiva", "obtener_permisos_usuario", "obtener_perfil_laboral", "listar_horarios_personal", "listar_asistencia_personal"}
 DECISIONS = {"responder_presupuesto_cliente", "responder_dano_adicional"}
 
 async def authorize_request(request: Request, db: Session = Depends(get_db)):
@@ -47,7 +52,7 @@ async def authorize_request(request: Request, db: Session = Depends(get_db)):
     allowed |= permission("recepcion") and name in RECEPTION
     allowed |= permission("inventario_entradas") and name in INVENTORY_ENTRY
     allowed |= permission("inventario_consumos") and name in INVENTORY_USE
-    allowed |= name == "listar_movimientos_kardex" and (permission("inventario_entradas") or permission("inventario_consumos"))
+    allowed |= name in {"listar_movimientos_kardex", "listar_movimientos_kardex_paginado", "exportar_kardex_csv"} and (permission("inventario_entradas") or permission("inventario_consumos"))
     allowed |= customer and name in DECISIONS
     allowed |= name == "listar_facturas" and customer
     allowed |= name == "subir_imagen_vehiculo" and (customer or permission("recepcion"))
@@ -110,7 +115,8 @@ async def authorize_request(request: Request, db: Session = Depends(get_db)):
         if any(k in body for k in ("puntos_bonus", "puntosBonus", "codigo_referido", "codigoReferido", "permisos", "roles")):
             raise HTTPException(403, "Los campos administrativos solo puede cambiarlos el administrador")
         target = int(request.path_params["id_usuario"])
-        if target != actor.id_usuario and any(k in body for k in ("contrasena", "correo", "nombre_usuario", "nombreUsuario", "descripcion")):
+        campos_restringidos = ("contrasena", "nombre_usuario", "nombreUsuario", "descripcion") if permission("recepcion") else ("contrasena", "correo", "nombre_usuario", "nombreUsuario", "descripcion")
+        if target != actor.id_usuario and any(k in body for k in campos_restringidos):
             raise HTTPException(403, "No puede modificar credenciales o permisos de otra cuenta")
     if name == "crear_cuenta_rapida":
         from app.modules.roles.models import UsuarioRol, Rol
@@ -141,7 +147,7 @@ async def authorize_request(request: Request, db: Session = Depends(get_db)):
         vehicle_id = resolved["id_vehiculo"].id_vehiculo
         if scoped_query(db, Registro).filter(Registro.id_vehiculo == vehicle_id).first() is None:
             raise HTTPException(403, "El vehículo no tiene una orden asignada al mecánico")
-    if mechanic and name in {"registrar_salida_kardex", "crear_recepcion"} and "id_registro" not in resolved:
+    if mechanic and name == "registrar_salida_kardex" and "id_registro" not in resolved:
         raise HTTPException(403, "Debe vincular una orden asignada")
     if mechanic and name in {"crear_recepcion", "actualizar_recepcion"}:
         claimed = value("id_encargado")

@@ -2,7 +2,7 @@ from app.core.access_scope import scoped_query
 import secrets
 from typing import Optional
 from fastapi import APIRouter, Depends, status
-from pydantic import BaseModel, ConfigDict, Field, AliasChoices
+from pydantic import BaseModel, ConfigDict, Field, AliasChoices, ValidationError
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -54,38 +54,42 @@ def crear_cuenta_rapida(payload: QuickAccountCreate, db: Session = Depends(get_d
         raise ConflictError("La placa ya está asociada a otro propietario; revise los datos del cliente")
 
     if not usuario:
-        base_username = correo_limpio.split("@")[0].replace(".", "_")
-        username_candidato = base_username
-        contador = 1
-        while scoped_query(db, Usuario).filter(Usuario.nombre_usuario == username_candidato).first():
-            username_candidato = f"{base_username}_{contador}"
-            contador += 1
+        username_candidato = UsuarioService.generar_nombre_usuario_unico(db, payload.nombre_completo)
+        contrasena_temporal = f"Om9a{secrets.token_hex(6)}!"
 
-        nuevo_user_data = UsuarioCreate(
-            nombre_completo=payload.nombre_completo,
-            nombre_usuario=username_candidato,
-            correo=correo_limpio,
-            contrasena=secrets.token_urlsafe(12),
-            telefono=payload.telefono,
-            cedula=payload.cedula,
-            ciudad="Quito",
-            pais="Ecuador",
-            descripcion="Cliente registrado vía Quick Account en taller",
-        )
+        try:
+            nuevo_user_data = UsuarioCreate(
+                nombre_completo=payload.nombre_completo,
+                nombre_usuario=username_candidato,
+                correo=correo_limpio,
+                contrasena=contrasena_temporal,
+                telefono=payload.telefono,
+                cedula=payload.cedula,
+                ciudad="Quito",
+                pais="Ecuador",
+                descripcion="Cliente registrado vía Quick Account en taller",
+            )
+        except ValidationError as exc:
+            primer_error = exc.errors()[0].get("msg", "Datos del cliente inválidos") if exc.errors() else "Datos del cliente inválidos"
+            raise BusinessValidationError(primer_error.replace("Value error, ", ""))
         usuario = UsuarioService.registrar(db, nuevo_user_data, asignar_rol_cliente=True)
 
     # Buscar o crear vehículo
     if not vehiculo:
-        vehiculo_in = VehiculoCreate(
-            placa=placa_limpia,
-            marca=payload.marca,
-            modelo=payload.modelo,
-            anio=payload.anio,
-            kilometraje=payload.kilometraje or 0,
-            cilindraje=payload.cilindraje or 1600,
-            id_usuario=usuario.id_usuario,
-            nombre_vehiculo=f"{payload.marca} {payload.modelo}",
-        )
+        try:
+            vehiculo_in = VehiculoCreate(
+                placa=placa_limpia,
+                marca=payload.marca,
+                modelo=payload.modelo,
+                anio=payload.anio,
+                kilometraje=payload.kilometraje or 0,
+                cilindraje=payload.cilindraje or 1600,
+                id_usuario=usuario.id_usuario,
+                nombre_vehiculo=f"{payload.marca} {payload.modelo}",
+            )
+        except ValidationError as exc:
+            primer_error = exc.errors()[0].get("msg", "Datos del vehículo inválidos") if exc.errors() else "Datos del vehículo inválidos"
+            raise BusinessValidationError(primer_error.replace("Value error, ", ""))
         vehiculo = VehiculoService.crear(db, vehiculo_in)
 
     v_dict = vehiculo.to_dict()

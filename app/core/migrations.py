@@ -103,8 +103,30 @@ def migrate_workshop_schema(engine: Engine) -> None:
             "registros": {
                 "flujo_integrado": "BOOLEAN NOT NULL DEFAULT FALSE",
                 "horas_estimadas": "FLOAT",
+                "motivo_ajuste_estimacion": "VARCHAR(500)",
+                "ultimo_cambio_trabajo": "TIMESTAMP",
+            },
+            "facturas": {
+                "metodo_pago": "VARCHAR(30)",
+                "referencia_pago": "VARCHAR(100)",
             },
             "diagnostico_vehiculo": {"origen_diagnostico": "VARCHAR(30) NOT NULL DEFAULT 'CRITERIO_TECNICO'"},
+            "productos": {
+                "unidad_medida": "VARCHAR(30) NOT NULL DEFAULT 'UNIDAD'",
+                "activo": "BOOLEAN NOT NULL DEFAULT TRUE",
+            },
+            "vehiculos": {
+                "color": "VARCHAR(60)",
+                "vin": "VARCHAR(50)",
+            },
+            "herramientas": {
+                "categoria": "VARCHAR(80) DEFAULT 'GENERAL'",
+                "cantidad": "INTEGER NOT NULL DEFAULT 1",
+                "actualizado_por": "INTEGER",
+            },
+            "recepcion_vehiculo": {
+                "sin_danos_previos": "BOOLEAN NOT NULL DEFAULT FALSE",
+            },
         }
         for table, fields in additions.items():
             if table not in tables: continue
@@ -136,11 +158,27 @@ def migrate_users_security_schema(engine: Engine) -> None:
 
 
 def migrate_finance_schema(engine: Engine) -> None:
-    """Agrega columna categoria a pagos_empleado de forma idempotente."""
+    """Agrega columnas de auditoría y trazabilidad a pagos_empleado de forma idempotente."""
     with engine.begin() as connection:
         tables = set(inspect(connection).get_table_names())
         if "pagos_empleado" not in tables:
             return
         columns = {c["name"] for c in inspect(connection).get_columns("pagos_empleado")}
-        if "categoria" not in columns:
-            connection.execute(text("ALTER TABLE pagos_empleado ADD COLUMN categoria VARCHAR(100)"))
+        additions = {
+            "categoria": "VARCHAR(100)",
+            "periodo_cubierto": "VARCHAR(100)",
+            "periodo_inicio": "DATE",
+            "periodo_fin": "DATE",
+            "metodo_pago": "VARCHAR(40)",
+            "beneficiario": "VARCHAR(150)",
+            "comprobante_ref": "VARCHAR(150)",
+            "id_movimiento_kardex": "INTEGER",
+            "id_usuario_registro": "INTEGER",
+            "anulado": "BOOLEAN NOT NULL DEFAULT FALSE",
+            "motivo_anulacion": "VARCHAR(300)",
+            "anulado_por": "INTEGER",
+            "fecha_anulacion": "TIMESTAMP",
+        }
+        for name, definition in additions.items():
+            if name not in columns:
+                connection.execute(text(f"ALTER TABLE pagos_empleado ADD COLUMN {name} {definition}"))

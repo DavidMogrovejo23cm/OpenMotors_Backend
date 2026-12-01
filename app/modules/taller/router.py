@@ -1,11 +1,11 @@
 from app.core.access_scope import scoped_query
-from typing import Optional, Dict, Any, Literal
+from typing import Optional, Dict, Any, Literal, List, Union
 from fastapi import APIRouter, Depends, UploadFile, File, Query, Body, Response, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.authorization import CurrentUser, require_roles
+from app.core.authorization import CurrentUser, current_user, require_roles
 from app.modules.facturacion.schemas import ConfirmarPagoRequest
 from app.modules.taller.models import Registro
 from app.modules.facturacion.models import NotaDeVenta
@@ -21,10 +21,17 @@ from app.modules.taller.schemas import (
     PresupuestoCreate,
     PresupuestoDecisionRequest,
     BitacoraReparacionCreate,
+    BitacoraReparacionUpdate,
     DanoAdicionalCreate,
     DanoAdicionalDecisionRequest,
     ControlCalidadCreate,
     EntregaVehiculoCreate,
+    ReemplazarDetallesFacturaRequest,
+    TrabajoSolicitadoCreate,
+    TrabajoSolicitadoUpdate,
+    OrdenMecanicoCreate,
+    RecomendacionOrdenCreate,
+    EnlaceSeguimientoCreate,
 )
 from app.modules.taller.service import (
     TipoService,
@@ -34,6 +41,14 @@ from app.modules.taller.service import (
     PresupuestoService,
     ReparacionService,
     EntregaService,
+)
+from app.modules.taller.extensiones import (
+    TrabajoSolicitadoService,
+    OrdenMecanicoService,
+    RecomendacionOrdenService,
+    EnlaceSeguimientoService,
+    NotificacionClienteService,
+    obtener_repuestos_consumidos_orden,
 )
 from app.modules.facturacion.service import DetalleFacturaService
 from app.shared.ocr_service import ocr_service
@@ -46,6 +61,8 @@ recepciones_router = APIRouter(prefix="/api/recepciones", tags=["Hojas de Recepc
 presupuestos_router = APIRouter(prefix="/api/presupuestos", tags=["Presupuestos de Taller"])
 reparaciones_router = APIRouter(prefix="/api/reparaciones", tags=["Fase C: Reparación y Control de Calidad"])
 entregas_router = APIRouter(prefix="/api/entregas", tags=["Fase E: Entrega de Vehículo - Proceso 15"])
+seguimiento_router = APIRouter(tags=["Seguimiento Público de Orden"])
+notificaciones_router = APIRouter(prefix="/api/notificaciones", tags=["Notificaciones del Cliente"])
 
 
 # ==========================================
@@ -105,16 +122,33 @@ def test_registro():
 @registros_router.put("/{id_registro}/factura")
 def asociar_factura_a_registro(
     id_registro: int,
-    payload: Optional[Dict[str, Any]] = Body(default=None),
+    payload: Optional[Union[Dict[str, Any], List[Dict[str, Any]]]] = Body(default=None),
     idFactura: Optional[int] = Query(default=None),
     db: Session = Depends(get_db),
 ):
+    if isinstance(payload, list):
+        actor = db.info.get("actor")
+        req = ReemplazarDetallesFacturaRequest(detalles=payload)
+        return RegistroService.reemplazar_detalles_factura(
+            db, id_registro, req, actor.id_usuario if actor else None
+        )
     id_fac = idFactura
-    if id_fac is None and payload:
+    if id_fac is None and isinstance(payload, dict):
         id_fac = payload.get("idFactura") or payload.get("id_factura")
     if id_fac is None:
         return JSONResponse(status_code=400, content={"error": "Debe indicar idFactura"})
     return RegistroService.asociar_factura(db, id_registro, int(id_fac))
+
+
+@registros_router.put("/{id_registro}/detalles-factura")
+def reemplazar_detalles_factura_registro(
+    id_registro: int,
+    payload: ReemplazarDetallesFacturaRequest,
+    db: Session = Depends(get_db),
+    actor: CurrentUser = Depends(require_roles("ADMIN")),
+):
+    """P0-04: Reemplaza ítems y observaciones de la factura de una orden abierta sin pagos."""
+    return RegistroService.reemplazar_detalles_factura(db, id_registro, payload, actor.id_usuario)
 
 
 @registros_router.patch("/{id_registro}/estado")
@@ -148,8 +182,25 @@ def eliminar_registro(id_registro: int, db: Session = Depends(get_db)):
 
 @registros_router.get("")
 @registros_router.get("/", include_in_schema=False)
-def listar_registros(db: Session = Depends(get_db)):
-    return RegistroService.listar_todos_dto(db)
+def listar_registros(
+    response: Response,
+    estado: Optional[int] = Query(default=None),
+    fecha_inicio: Optional[str] = Query(default=None),
+    fecha_fin: Optional[str] = Query(default=None),
+    offset: int = Query(default=0, ge=0),
+    limit: Optional[int] = Query(default=None, ge=1, le=500),
+    db: Session = Depends(get_db),
+):
+    total = RegistroService.contar_todos(db, estado=estado, fecha_inicio=fecha_inicio, fecha_fin=fecha_fin)
+    response.headers["X-Total-Count"] = str(total)
+    return RegistroService.listar_todos_dto(
+        db,
+        estado=estado,
+        fecha_inicio=fecha_inicio,
+        fecha_fin=fecha_fin,
+        offset=offset,
+        limit=limit,
+    )
 
 
 @registros_router.get("/resumen")
@@ -311,14 +362,16 @@ def obtener_diagnostico(id_diagnostico: int, db: Session = Depends(get_db)):
 
 @diagnosticos_router.post("/fotos-evidencia")
 def subir_foto_evidencia_diagnostico(
-    archivo: UploadFile = File(...),
+    archivo: Optional[UploadFile] = File(default=None),
+    file: Optional[UploadFile] = File(default=None),
     sistema: Optional[str] = Query(default="GENERAL"),
 ):
-    """Sube foto de evidencia de una pieza dañada o problema encontrado durante la inspección."""
-    if not archivo or not archivo.filename:
+    """Sube foto o reporte PDF de escáner (HU-25) durante la inspección."""
+    upload = archivo or file
+    if not upload or not upload.filename:
         return JSONResponse(status_code=400, content={"error": "Archivo no proporcionado"})
     prefix = f"diag_{sistema.lower()}" if sistema else "diag"
-    url = storage_service.upload_file(archivo, "diagnosticos", prefix)
+    url = storage_service.upload_file(upload, "diagnosticos", prefix, allow_pdf=True)
     return {"url": url, "sistema": sistema}
 
 
@@ -382,14 +435,16 @@ def validar_recepcion_proceso_2_1(id_recepcion: int, db: Session = Depends(get_d
 
 @recepciones_router.post("/fotos")
 def subir_foto_recepcion(
-    archivo: UploadFile = File(...),
+    archivo: Optional[UploadFile] = File(default=None),
+    file: Optional[UploadFile] = File(default=None),
     tipo: str = Query(..., description="frente | posterior | lateral_izq | lateral_der | firma | tablero"),
 ):
-    """Sube una foto de la recepción o firma del cliente y retorna su URL pública."""
-    if not archivo or not archivo.filename:
+    """Sube una foto de la recepción o firma del cliente y retorna su URL privada."""
+    upload = archivo or file
+    if not upload or not upload.filename:
         return JSONResponse(status_code=400, content={"error": "Archivo no proporcionado"})
     prefix = f"rec_{tipo}"
-    url = storage_service.upload_file(archivo, "recepciones", prefix)
+    url = storage_service.upload_file(upload, "recepciones", prefix)
     return {"url": url, "tipo": tipo}
 
 
@@ -471,6 +526,19 @@ def listar_bitacoras_orden(id_registro: int, db: Session = Depends(get_db)):
     return ReparacionService.listar_bitacoras_por_registro(db, id_registro)
 
 
+@reparaciones_router.put("/bitacora/{id_bitacora}")
+def actualizar_bitacora_reparacion(
+    id_bitacora: int,
+    payload: BitacoraReparacionUpdate,
+    db: Session = Depends(get_db),
+    actor: CurrentUser = Depends(require_roles("ADMIN", "MECANICO")),
+):
+    """Permite editar una entrada propia de bitácora mientras la orden siga abierta."""
+    return ReparacionService.actualizar_bitacora(
+        db, id_bitacora, payload, actor.id_usuario, es_admin=("ADMIN" in actor.roles)
+    )
+
+
 @reparaciones_router.post("/danos-adicionales", status_code=status.HTTP_201_CREATED)
 def reportar_dano_adicional(payload: DanoAdicionalCreate, db: Session = Depends(get_db)):
     """
@@ -515,13 +583,15 @@ def listar_controles_calidad_orden(id_registro: int, db: Session = Depends(get_d
 
 @reparaciones_router.post("/fotos")
 def subir_foto_reparacion(
-    archivo: UploadFile = File(...),
+    archivo: Optional[UploadFile] = File(default=None),
+    file: Optional[UploadFile] = File(default=None),
     tipo: str = Query(..., description="proceso_reparacion | dano_adicional | escaneo_final"),
 ):
-    """Sube fotos tomadas durante la reparación o evidencia de daños ocultos."""
-    if not archivo or not archivo.filename:
+    """Sube fotos o PDF tomadas durante la reparación o evidencia de daños ocultos."""
+    upload = archivo or file
+    if not upload or not upload.filename:
         return JSONResponse(status_code=400, content={"error": "Archivo no proporcionado"})
-    url = storage_service.upload_file(archivo, "reparaciones", f"rep_{tipo}")
+    url = storage_service.upload_file(upload, "reparaciones", f"rep_{tipo}", allow_pdf=True)
     return {"url": url, "tipo": tipo}
 
 
@@ -580,15 +650,187 @@ def registrar_pago_orden(id_registro: int, payload: ConfirmarPagoRequest,
 
 @registros_router.get("/{id_registro}/flujo")
 def obtener_flujo_orden(id_registro: int, db: Session = Depends(get_db)):
-    from app.modules.taller.models import DiagnosticoVehiculo
     from app.modules.inventario.service import ReservaRepuestoService
+    actor = db.info.get("actor")
+    es_staff = bool(actor and actor.roles.intersection({"ADMIN", "MECANICO"}))
     reg = RegistroService.obtener_por_id_dto(db, id_registro)
-    return {"registro": reg,
+    repuestos_orden = obtener_repuestos_consumidos_orden(db, id_registro, ocultar_costos=(not es_staff))
+    return {
+        "registro": reg,
         "recepcion": RecepcionService.obtener_por_registro(db, id_registro),
         "diagnosticos": [d.to_dict() for d in DiagnosticoService.listar_por_registro(db, id_registro)],
         "presupuestos": PresupuestoService.listar_por_registro(db, id_registro),
         "reservas": ReservaRepuestoService.listar_reservas_por_registro(db, id_registro),
+        "repuestos_consumidos": repuestos_orden,
+        "repuestos_utilizados": repuestos_orden,
+        "trabajos": TrabajoSolicitadoService.listar(db, id_registro),
+        "mecanicos": OrdenMecanicoService.listar(db, id_registro),
+        "recomendaciones": RecomendacionOrdenService.listar_por_registro(db, id_registro),
+        "enlaces": EnlaceSeguimientoService.listar(db, id_registro) if es_staff else [],
         "bitacoras": ReparacionService.listar_bitacoras_por_registro(db, id_registro),
         "danos": ReparacionService.listar_danos_por_registro(db, id_registro),
         "controles": ReparacionService.listar_controles_por_registro(db, id_registro),
-        "entrega": EntregaService.obtener_entrega_por_registro(db, id_registro)}
+        "entrega": EntregaService.obtener_entrega_por_registro(db, id_registro),
+    }
+
+
+# ==========================================
+# HU-15 / HU-17: TRABAJOS SOLICITADOS
+# ==========================================
+
+@registros_router.get("/{id_registro}/trabajos")
+def listar_trabajos_orden(id_registro: int, db: Session = Depends(get_db)):
+    return TrabajoSolicitadoService.listar(db, id_registro)
+
+
+@registros_router.post("/{id_registro}/trabajos", status_code=status.HTTP_201_CREATED)
+def crear_trabajo_orden(
+    id_registro: int,
+    payload: TrabajoSolicitadoCreate,
+    db: Session = Depends(get_db),
+    actor: CurrentUser = Depends(require_roles("ADMIN", "MECANICO")),
+):
+    return TrabajoSolicitadoService.crear(db, id_registro, payload, actor.id_usuario)
+
+
+@registros_router.put("/{id_registro}/trabajos/{id_trabajo}")
+def actualizar_trabajo_orden(
+    id_registro: int,
+    id_trabajo: int,
+    payload: TrabajoSolicitadoUpdate,
+    db: Session = Depends(get_db),
+    actor: CurrentUser = Depends(require_roles("ADMIN", "MECANICO")),
+):
+    return TrabajoSolicitadoService.actualizar(db, id_registro, id_trabajo, payload, actor.id_usuario)
+
+
+@registros_router.delete("/{id_registro}/trabajos/{id_trabajo}", status_code=status.HTTP_204_NO_CONTENT)
+def eliminar_trabajo_orden(
+    id_registro: int,
+    id_trabajo: int,
+    db: Session = Depends(get_db),
+    actor: CurrentUser = Depends(require_roles("ADMIN", "MECANICO")),
+):
+    TrabajoSolicitadoService.eliminar(db, id_registro, id_trabajo, actor.id_usuario)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# ==========================================
+# HU-16: MÚLTIPLES MECÁNICOS POR ORDEN
+# ==========================================
+
+@registros_router.get("/{id_registro}/mecanicos")
+def listar_mecanicos_orden(
+    id_registro: int,
+    incluir_inactivos: bool = Query(default=False),
+    db: Session = Depends(get_db),
+):
+    return OrdenMecanicoService.listar(db, id_registro, incluir_inactivos=incluir_inactivos)
+
+
+@registros_router.post("/{id_registro}/mecanicos", status_code=status.HTTP_201_CREATED)
+def asignar_mecanico_orden(
+    id_registro: int,
+    payload: OrdenMecanicoCreate,
+    db: Session = Depends(get_db),
+    actor: CurrentUser = Depends(require_roles("ADMIN")),
+):
+    return OrdenMecanicoService.asignar(db, id_registro, payload.id_mecanico, payload.rol_orden, actor.id_usuario)
+
+
+@registros_router.delete("/{id_registro}/mecanicos/{id_mecanico}")
+def retirar_mecanico_orden(
+    id_registro: int,
+    id_mecanico: int,
+    db: Session = Depends(get_db),
+    actor: CurrentUser = Depends(require_roles("ADMIN")),
+):
+    return OrdenMecanicoService.retirar(db, id_registro, id_mecanico, actor.id_usuario)
+
+
+# ==========================================
+# HU-22: RECOMENDACIONES TÉCNICAS PRIORIZADAS
+# ==========================================
+
+@registros_router.get("/{id_registro}/recomendaciones")
+def listar_recomendaciones_orden(id_registro: int, db: Session = Depends(get_db)):
+    return RecomendacionOrdenService.listar_por_registro(db, id_registro)
+
+
+@registros_router.post("/{id_registro}/recomendaciones", status_code=status.HTTP_201_CREATED)
+def crear_recomendacion_orden(
+    id_registro: int,
+    payload: RecomendacionOrdenCreate,
+    db: Session = Depends(get_db),
+    actor: CurrentUser = Depends(require_roles("ADMIN", "MECANICO")),
+):
+    return RecomendacionOrdenService.crear(db, id_registro, payload, actor.id_usuario)
+
+
+@registros_router.get("/vehiculo/{id_vehiculo}/recomendaciones")
+def listar_recomendaciones_vehiculo(id_vehiculo: int, db: Session = Depends(get_db)):
+    return RecomendacionOrdenService.listar_por_vehiculo(db, id_vehiculo)
+
+
+# ==========================================
+# HU-58: ENLACES PRIVADOS DE SEGUIMIENTO
+# ==========================================
+
+@registros_router.post("/{id_registro}/enlaces", status_code=status.HTTP_201_CREATED)
+def crear_enlace_seguimiento(
+    id_registro: int,
+    payload: Optional[EnlaceSeguimientoCreate] = Body(default=None),
+    db: Session = Depends(get_db),
+    actor: CurrentUser = Depends(require_roles("ADMIN")),
+):
+    horas = payload.horas_vigencia if payload else 72
+    return EnlaceSeguimientoService.generar(db, id_registro, horas, actor.id_usuario)
+
+
+@registros_router.get("/{id_registro}/enlaces")
+def listar_enlaces_seguimiento(
+    id_registro: int,
+    db: Session = Depends(get_db),
+    _: CurrentUser = Depends(require_roles("ADMIN")),
+):
+    return EnlaceSeguimientoService.listar(db, id_registro)
+
+
+@seguimiento_router.delete("/api/enlaces/{id_enlace}")
+def revocar_enlace_seguimiento(
+    id_enlace: int,
+    db: Session = Depends(get_db),
+    actor: CurrentUser = Depends(require_roles("ADMIN")),
+):
+    return EnlaceSeguimientoService.revocar(db, id_enlace, actor.id_usuario)
+
+
+@seguimiento_router.get("/api/seguimiento/{token}")
+def obtener_seguimiento_publico(token: str, db: Session = Depends(get_db)):
+    """HU-58: Vista de solo lectura para seguimiento del cliente mediante enlace privado con expiración."""
+    return EnlaceSeguimientoService.consultar_publico(db, token)
+
+
+# ==========================================
+# HU-63: NOTIFICACIONES PERSISTENTES AL CLIENTE
+# ==========================================
+
+@notificaciones_router.get("")
+@notificaciones_router.get("/", include_in_schema=False)
+def listar_notificaciones(
+    solo_no_leidas: bool = Query(default=False),
+    db: Session = Depends(get_db),
+    actor: CurrentUser = Depends(current_user),
+):
+    return NotificacionClienteService.listar_para_usuario(db, actor.id_usuario, solo_no_leidas=solo_no_leidas)
+
+
+@notificaciones_router.patch("/{id_notificacion}/leer")
+def marcar_notificacion_leida(
+    id_notificacion: int,
+    db: Session = Depends(get_db),
+    actor: CurrentUser = Depends(current_user),
+):
+    return NotificacionClienteService.marcar_leida(
+        db, id_notificacion, actor.id_usuario, es_admin=("ADMIN" in actor.roles)
+    )

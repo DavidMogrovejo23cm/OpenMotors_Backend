@@ -1,6 +1,7 @@
 from app.core.access_scope import scoped_query
 import re
 import secrets
+import unicodedata
 import uuid
 import logging
 from datetime import datetime, timedelta, timezone
@@ -21,6 +22,52 @@ logger = logging.getLogger("openauto.usuarios")
 
 class UsuarioService:
     @staticmethod
+    def generar_usuario_base(nombre_completo: str) -> str:
+        """Genera un nombre de usuario limpio (nombre.apellido) a partir de nombre y apellido."""
+        texto = (nombre_completo or "").strip()
+        if not texto:
+            return "usuario"
+        # Normalizar tildes y ñ -> n
+        sin_tildes = "".join(
+            ch for ch in unicodedata.normalize("NFKD", texto) if not unicodedata.combining(ch)
+        ).lower()
+        palabras = [re.sub(r"[^a-z0-9]", "", p) for p in sin_tildes.split()]
+        palabras = [p for p in palabras if p]
+        if not palabras:
+            return "usuario"
+        if len(palabras) == 1:
+            base = palabras[0][:24]
+        elif len(palabras) == 2:
+            base = f"{palabras[0]}.{palabras[1]}"[:24]
+        else:
+            # Con 3 o más palabras: primer nombre + penúltima o última palabra (primer apellido típico: ej. Juan Carlos Pérez Gómez -> juan.perez)
+            apellido = palabras[2] if len(palabras) >= 4 else palabras[-1]
+            base = f"{palabras[0]}.{apellido}"[:24]
+        base = base.strip(".")
+        if len(base) < 3:
+            base = (base + "usr")[:3]
+        return base
+
+    @staticmethod
+    def generar_nombre_usuario_unico(
+        db: Session,
+        nombre_completo: str,
+        excluir_id: Optional[int] = None,
+    ) -> str:
+        """Garantiza unicidad en BD para un nombre de usuario generado automáticamente."""
+        base = UsuarioService.generar_usuario_base(nombre_completo)
+        candidato = base
+        sufijo = 2
+        while True:
+            q = db.query(Usuario).filter(func.lower(Usuario.nombre_usuario) == candidato.lower())
+            if excluir_id is not None:
+                q = q.filter(Usuario.id_usuario != excluir_id)
+            if not q.first():
+                return candidato
+            candidato = f"{base[:20]}{sufijo}"
+            sufijo += 1
+
+    @staticmethod
     def listar_todos(db: Session) -> List[Usuario]:
         return scoped_query(db, Usuario).order_by(Usuario.id_usuario.asc()).all()
 
@@ -34,10 +81,18 @@ class UsuarioService:
     @staticmethod
     def registrar(db: Session, payload: Any, asignar_rol_cliente: bool = True) -> Usuario:
         correo_norm = (payload.correo or "").strip().lower()
-        username_norm = (payload.nombre_usuario or "").strip()
+        nombre_limpio = (payload.nombre_completo or "").strip()
+        username_raw = (payload.nombre_usuario or "").strip()
 
-        if not correo_norm or not username_norm:
-            raise BusinessValidationError("El nombre de usuario y correo son obligatorios")
+        if not correo_norm:
+            raise BusinessValidationError("El correo electrónico es obligatorio")
+        if not nombre_limpio:
+            raise BusinessValidationError("El nombre y apellido son obligatorios")
+
+        if not username_raw:
+            username_norm = UsuarioService.generar_nombre_usuario_unico(db, nombre_limpio)
+        else:
+            username_norm = username_raw
 
         if db.query(Usuario).filter(func.lower(Usuario.correo) == correo_norm).first():
             raise ConflictError("El correo electrónico ya está registrado")
@@ -51,12 +106,12 @@ class UsuarioService:
                 raise ConflictError("El número de cédula ya está registrado")
 
         raw_pwd = payload.contrasena
-        if not raw_pwd or len(raw_pwd) < 6:
-            raise BusinessValidationError("La contraseña debe tener al menos 6 caracteres")
+        if not raw_pwd or len(raw_pwd) < 8:
+            raise BusinessValidationError("La contraseña debe tener al menos 8 caracteres")
         pwd_hash = raw_pwd if is_bcrypt_hash(raw_pwd) else hash_password(raw_pwd)
 
         nuevo = Usuario(
-            nombre_completo=(payload.nombre_completo or username_norm).strip(),
+            nombre_completo=nombre_limpio,
             nombre_usuario=username_norm,
             correo=correo_norm,
             contrasena=pwd_hash,
@@ -142,6 +197,8 @@ class UsuarioService:
         if payload.contrasena is not None and payload.contrasena.strip():
             raw_pwd = payload.contrasena.strip()
             usuario.contrasena = raw_pwd if is_bcrypt_hash(raw_pwd) else hash_password(raw_pwd)
+            # P0-09: Todo cambio de contraseña invalida tokens previos emitidos
+            usuario.token_version = int(usuario.token_version or 1) + 1
 
         if payload.pais is not None:
             usuario.pais = payload.pais
@@ -191,10 +248,74 @@ class UsuarioService:
         return usuario
 
     @staticmethod
+    def _es_ultimo_admin_activo(db: Session, id_usuario: int) -> bool:
+        admins_activos = (
+            db.query(Usuario)
+            .join(UsuarioRol, Usuario.id_usuario == UsuarioRol.id_usuario)
+            .join(Rol, UsuarioRol.id_rol == Rol.id_rol)
+            .filter(
+                UsuarioRol.estado == 1,
+                func.upper(Rol.nombre) == "ADMIN",
+                Usuario.activo.is_not(False),
+            )
+            .distinct()
+            .all()
+        )
+        return len(admins_activos) <= 1 and any(a.id_usuario == id_usuario for a in admins_activos)
+
+    @staticmethod
+    def _tiene_actividad_historica(db: Session, id_usuario: int) -> bool:
+        from app.modules.vehiculos.models import Vehiculo
+        from app.modules.taller.models import Registro, DiagnosticoVehiculo, RecepcionVehiculo, BitacoraReparacion
+        from app.modules.inventario.models import MovimientoKardex
+        from app.modules.finanzas.models import PagoEmpleado
+        from app.modules.facturacion.models import Factura
+
+        checks = [
+            db.query(Vehiculo.id_vehiculo).filter(Vehiculo.id_usuario == id_usuario).first(),
+            db.query(Registro.id_registro).filter(Registro.id_encargado == id_usuario).first(),
+            db.query(DiagnosticoVehiculo.id_diagnostico).filter(DiagnosticoVehiculo.id_mecanico == id_usuario).first(),
+            db.query(RecepcionVehiculo.id_recepcion).filter(RecepcionVehiculo.id_encargado == id_usuario).first(),
+            db.query(BitacoraReparacion.id_bitacora).filter(BitacoraReparacion.id_mecanico == id_usuario).first(),
+            db.query(MovimientoKardex.id_movimiento).filter(MovimientoKardex.id_usuario == id_usuario).first(),
+            db.query(PagoEmpleado.id_pago).filter(PagoEmpleado.id_empleado == id_usuario).first(),
+            db.query(Factura.id_factura).filter(Factura.id_usuario == id_usuario).first(),
+        ]
+        return any(c is not None for c in checks)
+
+    @staticmethod
     def eliminar(db: Session, id_usuario: int) -> None:
         usuario = UsuarioService.obtener_por_id(db, id_usuario)
-        if usuario.ruta_imagen and "supabase.co" in usuario.ruta_imagen:
+        actor = db.info.get("actor")
+        actor_id = actor.id_usuario if actor else None
+        if actor_id and actor_id == id_usuario:
+            raise BusinessValidationError("No puedes eliminar tu propia cuenta en sesión")
+        if UsuarioService._es_ultimo_admin_activo(db, id_usuario):
+            raise BusinessValidationError("No se puede eliminar al único administrador activo del sistema")
+        if UsuarioService._tiene_actividad_historica(db, id_usuario):
+            # Conservar trazabilidad: desactivación lógica en lugar de borrado físico
+            usuario.activo = False
+            usuario.token_version = int(usuario.token_version or 1) + 1
+            registrar_auditoria(
+                db,
+                actor_id,
+                "USUARIO_DESACTIVADO_POR_HISTORIAL",
+                "Usuario",
+                usuario.id_usuario,
+                f"Cuenta desactivada lógicamente al tener historial asociado: {usuario.nombre_usuario}",
+            )
+            db.commit()
+            return
+        if usuario.ruta_imagen:
             storage_service.delete_file(usuario.ruta_imagen)
+        registrar_auditoria(
+            db,
+            actor_id,
+            "USUARIO_ELIMINADO",
+            "Usuario",
+            usuario.id_usuario,
+            f"Cuenta sin historial eliminada: {usuario.nombre_usuario}",
+        )
         db.delete(usuario)
         db.commit()
 
@@ -219,6 +340,10 @@ class UsuarioService:
             raise PermissionError("Credenciales inválidas")
         if usuario.activo is False:
             raise PermissionDeniedError("Tu cuenta está desactivada. Contacta al dueño del taller.")
+        # Verificar que tenga al menos un rol activo
+        tiene_rol_activo = any(link.estado == 1 and link.rol is not None for link in (usuario.roles or []))
+        if not tiene_rol_activo:
+            raise PermissionDeniedError("Tu cuenta no tiene roles activos asignados. Contacta al administrador.")
         # Si estaba en texto plano, migrar automáticamente a BCrypt.
         if not is_bcrypt_hash(usuario.contrasena):
             usuario.contrasena = hash_password(contrasena)

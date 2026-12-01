@@ -233,11 +233,24 @@ def test_rnf08_validacion_imagenes_tamano_y_formato(api, tmp_path, monkeypatch):
     assert r_big.status_code == 400
     assert "5MB" in r_big.text
 
-    # Imagen válida dentro del límite
+    # Prefijo JPEG falsificado sin estructura real debe rechazarse
+    r_fake = client.post(
+        "/api/vehiculos/upload",
+        data={"placa": "AAA-111"},
+        files={"archivo": ("falso.jpg", b"\xff\xd8\xff\xe0valid-jpeg-bytes", "image/jpeg")},
+        headers=auth_only,
+    )
+    assert r_fake.status_code == 400
+
+    # Imagen JPEG real válida dentro del límite
+    import io
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (4, 4), (200, 20, 20)).save(buf, format="JPEG")
     r_ok = client.post(
         "/api/vehiculos/upload",
         data={"placa": "AAA-111"},
-        files={"archivo": ("frente.jpg", b"\xff\xd8\xff\xe0valid-jpeg-bytes", "image/jpeg")},
+        files={"archivo": ("frente.jpg", buf.getvalue(), "image/jpeg")},
         headers=auth_only,
     )
     assert r_ok.status_code == 200, r_ok.text

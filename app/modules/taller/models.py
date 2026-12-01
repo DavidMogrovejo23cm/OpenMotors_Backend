@@ -63,6 +63,8 @@ class Registro(Base):
     estado_version = Column(Integer, nullable=False, default=1)
     estado_legacy = Column(Integer, nullable=True)
     revision_estado = Column(Boolean, nullable=False, default=False)
+    motivo_ajuste_estimacion = Column(String(500), nullable=True)
+    ultimo_cambio_trabajo = Column("ultimo_cambio_trabajo", DateTime, nullable=True)
 
     vehiculo = relationship("Vehiculo", lazy="joined")
     encargado = relationship("Usuario", foreign_keys=[id_encargado], lazy="joined")
@@ -90,8 +92,10 @@ class Registro(Base):
             "estado_pago": self.estado_pago,
             "monto_pagado": round(float(self.monto_pagado or 0), 2),
             "saldo_pendiente": round(max(0, float(self.costo_total or 0) - float(self.monto_pagado or 0)), 2),
+            "flujo_integrado": bool(self.flujo_integrado),
             "revision_estado": self.revision_estado,
             "estado_legacy": self.estado_legacy,
+            "motivo_ajuste_estimacion": self.motivo_ajuste_estimacion,
         }
 
 
@@ -192,6 +196,7 @@ class RecepcionVehiculo(Base):
     nivel_combustible = Column("nivel_combustible", String(50), nullable=False, default="1/2")
     luces_tablero = Column("luces_tablero", String(500), nullable=True)
     danos_previos = Column("danos_previos", String(1000), nullable=True)
+    sin_danos_previos = Column("sin_danos_previos", Boolean, nullable=False, default=False)
     foto_frente = Column("foto_frente", String(500), nullable=True)
     foto_posterior = Column("foto_posterior", String(500), nullable=True)
     foto_lateral_izq = Column("foto_lateral_izq", String(500), nullable=True)
@@ -242,6 +247,7 @@ class RecepcionVehiculo(Base):
             "nivel_combustible": self.nivel_combustible,
             "luces_tablero": self.luces_tablero,
             "danos_previos": self.danos_previos,
+            "sin_danos_previos": bool(self.sin_danos_previos),
             "foto_frente": self.foto_frente,
             "foto_posterior": self.foto_posterior,
             "foto_lateral_izq": self.foto_lateral_izq,
@@ -491,6 +497,165 @@ class EntregaVehiculo(Base):
             "persona_recibe": self.persona_recibe,
             "cedula_recibe": self.cedula_recibe,
             "observaciones": self.observaciones,
+        }
+
+
+class TrabajoSolicitado(Base):
+    """Trabajos solicitados y adicionales estructurados por orden (HU-15 / HU-17)."""
+    __tablename__ = "trabajos_solicitados"
+
+    id_trabajo = Column("id_trabajo", Integer, primary_key=True, index=True, autoincrement=True)
+    id_registro = Column("id_registro", Integer, ForeignKey("registros.id_registro", ondelete="CASCADE"), nullable=False, index=True)
+    titulo = Column("titulo", String(200), nullable=False)
+    descripcion = Column("descripcion", String(1000), nullable=True)
+    tipo = Column("tipo", String(30), nullable=False, default="SOLICITADO")  # SOLICITADO | ADICIONAL | DIAGNOSTICO
+    orden_lista = Column("orden_lista", Integer, nullable=False, default=1)
+    estado = Column("estado", String(30), nullable=False, default="PENDIENTE")  # PENDIENTE | EN_PROCESO | COMPLETADO | CANCELADO
+    es_adicional = Column("es_adicional", Boolean, nullable=False, default=False)
+    horas_estimadas = Column("horas_estimadas", Float, nullable=True)
+    motivo_ajuste_estimacion = Column("motivo_ajuste_estimacion", String(500), nullable=True)
+    creado_por = Column("creado_por", Integer, ForeignKey("usuarios.id_usuario", ondelete="SET NULL"), nullable=True)
+    fecha_creacion = Column("fecha_creacion", DateTime, nullable=False, default=datetime.now)
+    fecha_actualizacion = Column("fecha_actualizacion", DateTime, nullable=False, default=datetime.now, onupdate=datetime.now)
+
+    registro = relationship("Registro", lazy="joined")
+    autor = relationship("Usuario", foreign_keys=[creado_por], lazy="joined")
+
+    def to_dict(self) -> dict:
+        return {
+            "id_trabajo": self.id_trabajo,
+            "id_registro": self.id_registro,
+            "titulo": self.titulo,
+            "descripcion": self.descripcion,
+            "tipo": self.tipo,
+            "orden_lista": self.orden_lista,
+            "estado": self.estado,
+            "es_adicional": bool(self.es_adicional),
+            "horas_estimadas": round(float(self.horas_estimadas), 2) if self.horas_estimadas is not None else None,
+            "motivo_ajuste_estimacion": self.motivo_ajuste_estimacion,
+            "creado_por": self.creado_por,
+            "nombre_creador": self.autor.nombre_completo if self.autor else None,
+            "fecha_creacion": self.fecha_creacion.isoformat() if self.fecha_creacion else None,
+            "fecha_actualizacion": self.fecha_actualizacion.isoformat() if self.fecha_actualizacion else None,
+        }
+
+
+class OrdenMecanico(Base):
+    """Asignación múltiple de mecánicos por orden de trabajo con trazabilidad (HU-16)."""
+    __tablename__ = "orden_mecanicos"
+
+    id_asignacion = Column("id_asignacion", Integer, primary_key=True, index=True, autoincrement=True)
+    id_registro = Column("id_registro", Integer, ForeignKey("registros.id_registro", ondelete="CASCADE"), nullable=False, index=True)
+    id_mecanico = Column("id_mecanico", Integer, ForeignKey("usuarios.id_usuario", ondelete="CASCADE"), nullable=False, index=True)
+    rol_orden = Column("rol_orden", String(30), nullable=False, default="PRINCIPAL")  # PRINCIPAL | APOYO
+    activo = Column("activo", Boolean, nullable=False, default=True, index=True)
+    asignado_por = Column("asignado_por", Integer, ForeignKey("usuarios.id_usuario", ondelete="SET NULL"), nullable=True)
+    fecha_asignacion = Column("fecha_asignacion", DateTime, nullable=False, default=datetime.now)
+    fecha_retiro = Column("fecha_retiro", DateTime, nullable=True)
+
+    registro = relationship("Registro", lazy="joined")
+    mecanico = relationship("Usuario", foreign_keys=[id_mecanico], lazy="joined")
+    asignador = relationship("Usuario", foreign_keys=[asignado_por], lazy="joined")
+
+    def to_dict(self) -> dict:
+        return {
+            "id_asignacion": self.id_asignacion,
+            "id_registro": self.id_registro,
+            "id_mecanico": self.id_mecanico,
+            "nombre_mecanico": self.mecanico.nombre_completo if self.mecanico else None,
+            "rol_orden": self.rol_orden,
+            "activo": bool(self.activo),
+            "asignado_por": self.asignado_por,
+            "nombre_asignador": self.asignador.nombre_completo if self.asignador else None,
+            "fecha_asignacion": self.fecha_asignacion.isoformat() if self.fecha_asignacion else None,
+            "fecha_retiro": self.fecha_retiro.isoformat() if self.fecha_retiro else None,
+        }
+
+
+class RecomendacionOrden(Base):
+    """Recomendaciones técnicas priorizadas por orden y vehículo (HU-22)."""
+    __tablename__ = "recomendaciones_orden"
+
+    id_recomendacion = Column("id_recomendacion", Integer, primary_key=True, index=True, autoincrement=True)
+    id_registro = Column("id_registro", Integer, ForeignKey("registros.id_registro", ondelete="CASCADE"), nullable=False, index=True)
+    id_vehiculo = Column("id_vehiculo", Integer, ForeignKey("vehiculos.id_vehiculo", ondelete="CASCADE"), nullable=False, index=True)
+    id_mecanico = Column("id_mecanico", Integer, ForeignKey("usuarios.id_usuario", ondelete="SET NULL"), nullable=True)
+    prioridad = Column("prioridad", String(20), nullable=False, default="PREVENTIVA")  # INFORMATIVA | PREVENTIVA | URGENTE
+    descripcion = Column("descripcion", String(1000), nullable=False)
+    fecha = Column("fecha", DateTime, nullable=False, default=datetime.now)
+
+    mecanico = relationship("Usuario", foreign_keys=[id_mecanico], lazy="joined")
+
+    def to_dict(self) -> dict:
+        return {
+            "id_recomendacion": self.id_recomendacion,
+            "id_registro": self.id_registro,
+            "id_vehiculo": self.id_vehiculo,
+            "id_mecanico": self.id_mecanico,
+            "nombre_mecanico": self.mecanico.nombre_completo if self.mecanico else None,
+            "prioridad": self.prioridad,
+            "descripcion": self.descripcion,
+            "fecha": self.fecha.isoformat() if self.fecha else None,
+        }
+
+
+class EnlaceSeguimiento(Base):
+    """Enlaces privados con expiración y revocación para seguimiento del cliente (HU-58)."""
+    __tablename__ = "enlaces_seguimiento"
+
+    id_enlace = Column("id_enlace", Integer, primary_key=True, index=True, autoincrement=True)
+    token = Column("token", String(128), nullable=False, unique=True, index=True)
+    id_registro = Column("id_registro", Integer, ForeignKey("registros.id_registro", ondelete="CASCADE"), nullable=False, index=True)
+    creado_por = Column("creado_por", Integer, ForeignKey("usuarios.id_usuario", ondelete="SET NULL"), nullable=True)
+    fecha_creacion = Column("fecha_creacion", DateTime, nullable=False, default=datetime.now)
+    fecha_expiracion = Column("fecha_expiracion", DateTime, nullable=False)
+    revocado = Column("revocado", Boolean, nullable=False, default=False, index=True)
+    fecha_revocacion = Column("fecha_revocacion", DateTime, nullable=True)
+
+    registro = relationship("Registro", lazy="joined")
+
+    def to_dict(self) -> dict:
+        vigente = (not self.revocado) and (self.fecha_expiracion is None or self.fecha_expiracion > datetime.now())
+        return {
+            "id_enlace": self.id_enlace,
+            "token": self.token,
+            "url_publica": f"/seguimiento/{self.token}",
+            "api_url": f"/api/seguimiento/{self.token}",
+            "id_registro": self.id_registro,
+            "creado_por": self.creado_por,
+            "fecha_creacion": self.fecha_creacion.isoformat() if self.fecha_creacion else None,
+            "fecha_expiracion": self.fecha_expiracion.isoformat() if self.fecha_expiracion else None,
+            "revocado": bool(self.revocado),
+            "vigente": bool(vigente),
+            "fecha_revocacion": self.fecha_revocacion.isoformat() if self.fecha_revocacion else None,
+        }
+
+
+class NotificacionCliente(Base):
+    """Notificaciones persistentes al cliente por cambios reales de estado (HU-63)."""
+    __tablename__ = "notificaciones_cliente"
+
+    id_notificacion = Column("id_notificacion", Integer, primary_key=True, index=True, autoincrement=True)
+    id_usuario = Column("id_usuario", Integer, ForeignKey("usuarios.id_usuario", ondelete="CASCADE"), nullable=False, index=True)
+    id_registro = Column("id_registro", Integer, ForeignKey("registros.id_registro", ondelete="CASCADE"), nullable=True, index=True)
+    estado_anterior = Column("estado_anterior", Integer, nullable=True)
+    estado_nuevo = Column("estado_nuevo", Integer, nullable=True)
+    titulo = Column("titulo", String(200), nullable=False)
+    mensaje = Column("mensaje", String(1000), nullable=False)
+    leida = Column("leida", Boolean, nullable=False, default=False, index=True)
+    fecha = Column("fecha", DateTime, nullable=False, default=datetime.now, index=True)
+
+    def to_dict(self) -> dict:
+        return {
+            "id_notificacion": self.id_notificacion,
+            "id_usuario": self.id_usuario,
+            "id_registro": self.id_registro,
+            "estado_anterior": self.estado_anterior,
+            "estado_nuevo": self.estado_nuevo,
+            "titulo": self.titulo,
+            "mensaje": self.mensaje,
+            "leida": bool(self.leida),
+            "fecha": self.fecha.isoformat() if self.fecha else None,
         }
 
 

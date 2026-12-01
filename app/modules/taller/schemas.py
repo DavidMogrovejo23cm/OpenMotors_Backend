@@ -23,11 +23,11 @@ class RegistroCreate(BaseModel):
         default=None, validation_alias=AliasChoices("fecha_entrega_estimada", "fechaEntregaEstimada")
     )
     horas_estimadas: Optional[float] = Field(
-        default=None, ge=0.0, allow_inf_nan=False, validation_alias=AliasChoices("horas_estimadas", "horasEstimadas")
+        default=None, gt=0.0, allow_inf_nan=False, validation_alias=AliasChoices("horas_estimadas", "horasEstimadas")
     )
     descripcion: Optional[str] = None
     observaciones: Optional[str] = None
-    costo_total: float = Field(default=0.0, validation_alias=AliasChoices("costo_total", "costoTotal"))
+    costo_total: float = Field(default=0.0, ge=0.0, allow_inf_nan=False, validation_alias=AliasChoices("costo_total", "costoTotal"))
     id_vehiculo: int = Field(
         ...,
         validation_alias=AliasChoices("id_vehiculo", "idVehiculo", "id_carro", "idCarro"),
@@ -35,9 +35,9 @@ class RegistroCreate(BaseModel):
     id_encargado: Optional[int] = Field(default=None, validation_alias=AliasChoices("id_encargado", "idEncargado"))
     id_tipo: Optional[int] = Field(default=None, validation_alias=AliasChoices("id_tipo", "idTipo"))
     id_factura: Optional[int] = Field(default=None, validation_alias=AliasChoices("id_factura", "idFactura"))
-    kilometraje: Optional[int] = None
+    kilometraje: Optional[int] = Field(default=None, ge=0)
     estado: Literal[0] = 0
-    flujo_integrado: bool = False
+    flujo_integrado: bool = True
 
 
 class EstimacionOrdenUpdate(BaseModel):
@@ -48,8 +48,9 @@ class EstimacionOrdenUpdate(BaseModel):
         default=None, validation_alias=AliasChoices("fecha_entrega_estimada", "fechaEntregaEstimada")
     )
     horas_estimadas: Optional[float] = Field(
-        default=None, ge=0.0, allow_inf_nan=False, validation_alias=AliasChoices("horas_estimadas", "horasEstimadas")
+        default=None, gt=0.0, allow_inf_nan=False, validation_alias=AliasChoices("horas_estimadas", "horasEstimadas")
     )
+    motivo: Optional[str] = Field(default=None, max_length=500)
 
 
 class DetalleDiagnosticoInput(BaseModel):
@@ -64,7 +65,7 @@ class DetalleDiagnosticoInput(BaseModel):
 
 
 class DiagnosticoCreate(BaseModel):
-    origen_diagnostico: Literal["CRITERIO_TECNICO", "ESCANER", "AMBOS"] = "CRITERIO_TECNICO"
+    origen_diagnostico: Literal["CRITERIO_TECNICO", "ESCANER", "AMBOS"]
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     id_vehiculo: int = Field(
@@ -111,6 +112,7 @@ class RecepcionCreate(BaseModel):
     nivel_combustible: str = Field(default="1/2", validation_alias=AliasChoices("nivel_combustible", "nivelCombustible"))
     luces_tablero: Optional[str] = Field(default=None, validation_alias=AliasChoices("luces_tablero", "lucesTablero"))
     danos_previos: Optional[str] = Field(default=None, validation_alias=AliasChoices("danos_previos", "danosPrevios"))
+    sin_danos_previos: bool = Field(default=False, validation_alias=AliasChoices("sin_danos_previos", "sinDanosPrevios"))
     foto_frente: Optional[str] = Field(default=None, validation_alias=AliasChoices("foto_frente", "fotoFrente"))
     foto_posterior: Optional[str] = Field(default=None, validation_alias=AliasChoices("foto_posterior", "fotoPosterior"))
     foto_lateral_izq: Optional[str] = Field(default=None, validation_alias=AliasChoices("foto_lateral_izq", "fotoLateralIzq"))
@@ -129,6 +131,7 @@ class RecepcionUpdate(BaseModel):
     nivel_combustible: Optional[str] = Field(default=None, validation_alias=AliasChoices("nivel_combustible", "nivelCombustible"))
     luces_tablero: Optional[str] = Field(default=None, validation_alias=AliasChoices("luces_tablero", "lucesTablero"))
     danos_previos: Optional[str] = Field(default=None, validation_alias=AliasChoices("danos_previos", "danosPrevios"))
+    sin_danos_previos: Optional[bool] = Field(default=None, validation_alias=AliasChoices("sin_danos_previos", "sinDanosPrevios"))
     foto_frente: Optional[str] = Field(default=None, validation_alias=AliasChoices("foto_frente", "fotoFrente"))
     foto_posterior: Optional[str] = Field(default=None, validation_alias=AliasChoices("foto_posterior", "fotoPosterior"))
     foto_lateral_izq: Optional[str] = Field(default=None, validation_alias=AliasChoices("foto_lateral_izq", "fotoLateralIzq"))
@@ -245,6 +248,81 @@ class EntregaVehiculoCreate(BaseModel):
     kilometraje_salida: Optional[int] = Field(default=None, validation_alias=AliasChoices("kilometraje_salida", "kilometrajeSalida"))
     observaciones: Optional[str] = None
     id_usuario_entrega: Optional[int] = Field(default=None, validation_alias=AliasChoices("id_usuario_entrega", "idUsuarioEntrega"))
+
+
+class BitacoraReparacionUpdate(BaseModel):
+    """Edición de bitácora propia mientras la orden siga abierta."""
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    horas_trabajadas: Optional[float] = Field(default=None, ge=0.0, allow_inf_nan=False, validation_alias=AliasChoices("horas_trabajadas", "horasTrabajadas"))
+    descripcion_trabajo: Optional[str] = Field(default=None, min_length=1, validation_alias=AliasChoices("descripcion_trabajo", "descripcionTrabajo"))
+    fotos_evidencia: Optional[str] = Field(default=None, validation_alias=AliasChoices("fotos_evidencia", "fotosEvidencia"))
+    repuestos_instalados: Optional[str] = Field(default=None, validation_alias=AliasChoices("repuestos_instalados", "repuestosInstalados"))
+
+
+class DetalleOrdenItemInput(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    id_producto: Optional[int] = Field(default=None, validation_alias=AliasChoices("id_producto", "idProducto"))
+    descripcion: str = Field(..., min_length=1)
+    cantidad: int = Field(default=1, ge=1)
+    precio_unitario: float = Field(default=0.0, allow_inf_nan=False, validation_alias=AliasChoices("precio_unitario", "precioUnitario"))
+
+
+class ReemplazarDetallesFacturaRequest(BaseModel):
+    """P0-04: Reemplaza los ítems de detalle de una orden desde FacturaEditor.tsx."""
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    observaciones: Optional[str] = None
+    detalles: List[DetalleOrdenItemInput] = []
+
+
+class TrabajoSolicitadoCreate(BaseModel):
+    """HU-15 / HU-17: Trabajo solicitado o adicional dentro de la orden."""
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    titulo: str = Field(..., min_length=1, max_length=200)
+    descripcion: Optional[str] = Field(default=None, max_length=1000)
+    tipo: Literal["SOLICITADO", "ADICIONAL", "DIAGNOSTICO"] = "SOLICITADO"
+    orden_lista: Optional[int] = Field(default=None, ge=1, validation_alias=AliasChoices("orden_lista", "ordenLista"))
+    es_adicional: bool = Field(default=False, validation_alias=AliasChoices("es_adicional", "esAdicional"))
+    horas_estimadas: Optional[float] = Field(default=None, gt=0.0, allow_inf_nan=False, validation_alias=AliasChoices("horas_estimadas", "horasEstimadas"))
+
+
+class TrabajoSolicitadoUpdate(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    titulo: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    descripcion: Optional[str] = Field(default=None, max_length=1000)
+    tipo: Optional[Literal["SOLICITADO", "ADICIONAL", "DIAGNOSTICO"]] = None
+    orden_lista: Optional[int] = Field(default=None, ge=1, validation_alias=AliasChoices("orden_lista", "ordenLista"))
+    estado: Optional[Literal["PENDIENTE", "EN_PROCESO", "COMPLETADO", "CANCELADO"]] = None
+    es_adicional: Optional[bool] = Field(default=None, validation_alias=AliasChoices("es_adicional", "esAdicional"))
+    horas_estimadas: Optional[float] = Field(default=None, gt=0.0, allow_inf_nan=False, validation_alias=AliasChoices("horas_estimadas", "horasEstimadas"))
+    motivo_ajuste_estimacion: Optional[str] = Field(default=None, max_length=500, validation_alias=AliasChoices("motivo_ajuste_estimacion", "motivoAjusteEstimacion"))
+
+
+class OrdenMecanicoCreate(BaseModel):
+    """HU-16: Asignación de mecánico adicional o principal a una orden."""
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    id_mecanico: int = Field(..., ge=1, validation_alias=AliasChoices("id_mecanico", "idMecanico"))
+    rol_orden: Literal["PRINCIPAL", "APOYO"] = Field(default="APOYO", validation_alias=AliasChoices("rol_orden", "rolOrden"))
+
+
+class RecomendacionOrdenCreate(BaseModel):
+    """HU-22: Recomendación técnica priorizada para el vehículo."""
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    prioridad: Literal["INFORMATIVA", "PREVENTIVA", "URGENTE"] = "PREVENTIVA"
+    descripcion: str = Field(..., min_length=3, max_length=1000)
+
+
+class EnlaceSeguimientoCreate(BaseModel):
+    """HU-58: Generación de enlace privado temporal para seguimiento de orden."""
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    horas_vigencia: int = Field(default=72, ge=1, le=720, validation_alias=AliasChoices("horas_vigencia", "horasVigencia"))
 
 
 

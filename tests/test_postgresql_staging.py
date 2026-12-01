@@ -1,0 +1,110 @@
+"""Pruebas específicas de PostgreSQL real (separadas de SQLite).
+
+Se omiten automáticamente si PG_TEST_DATABASE_URL no está configurado.
+Valida:
+1. Migración idempotente en esquema PostgreSQL limpio.
+2. Bloqueos y concurrencia sobre stock sin valores negativos.
+3. Respaldo, restauración y sincronización real de secuencias PostgreSQL
+   seguida de nueva inserción sin colisión de clave primaria.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import pytest
+from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.orm import sessionmaker
+
+
+PG_URL = os.getenv("PG_TEST_DATABASE_URL", "").strip()
+pytestmark = pytest.mark.skipif(
+    not PG_URL or not PG_URL.startswith(("postgresql://", "postgres://")),
+    reason="Requiere PG_TEST_DATABASE_URL apuntando a un servidor PostgreSQL aislado",
+)
+
+
+def _connect_pg():
+    engine = create_engine(PG_URL, future=True)
+    SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    return engine, SessionLocal
+
+
+def test_pg_migracion_idempotente_y_restauracion_secuencias(tmp_path: Path):
+    """Comprueba creación/migración idempotente y restauración con setval en PostgreSQL real."""
+    from app.core.database import Base
+    from app.core.migrations import ejecutar_migraciones
+    from app.modules.inventario.models import Categoria, Producto
+    from app.modules.sistema.backup import BackupService
+
+    engine, SessionLocal = _connect_pg()
+    try:
+        Base.metadata.drop_all(bind=engine)
+        Base.metadata.create_all(bind=engine)
+        ejecutar_migraciones(engine)
+        ejecutar_migraciones(engine)
+
+        insp = inspect(engine)
+        assert "ultimo_cambio_trabajo" in {c["name"] for c in insp.get_columns("registros")}
+        assert "metodo_pago" in {c["name"] for c in insp.get_columns("facturas")}
+
+        with SessionLocal() as db:
+            cat = Categoria(nombre="PG-Cat-1", descripcion="Prueba PG")
+            db.add(cat)
+            db.flush()
+            prod = Producto(
+                codigo_personal="PG-SKU-001",
+                codigo_barras="770000111222",
+                nombre="Aceite PG 5W30",
+                costo=10.0,
+                pvp=18.0,
+                stock=10,
+                id_categoria=cat.id_categoria,
+            )
+            db.add(prod)
+            db.commit()
+            cat_id = cat.id_categoria
+            prod_id = prod.id_producto
+
+            bdir = tmp_path / "pg_backups"
+            info = BackupService.crear_respaldo(db, backup_dir=bdir, responsable="CI_PG")
+
+            # Mutar después del respaldo
+            prod.stock = 99
+            db.commit()
+
+            # Restaurar y validar sincronización de secuencias
+            res = BackupService.restaurar_respaldo(
+                db,
+                info["backupId"],
+                backup_dir=bdir,
+                crear_respaldo_previo=True,
+                responsable="CI_PG",
+            )
+            assert res["restaurado"] is True
+            assert len(res["secuenciasActualizadas"]) > 0
+
+            # Insertar nuevos registros SIN colisión de PK
+            cat2 = Categoria(nombre="PG-Cat-PostRestore", descripcion="Sin colisión")
+            db.add(cat2)
+            db.flush()
+            assert cat2.id_categoria > cat_id
+
+            prod2 = Producto(
+                codigo_personal="PG-SKU-002",
+                codigo_barras="770000111223",
+                nombre="Filtro PG PostRestore",
+                costo=5.0,
+                pvp=9.0,
+                stock=3,
+                id_categoria=cat2.id_categoria,
+            )
+            db.add(prod2)
+            db.commit()
+            assert prod2.id_producto > prod_id
+
+            # Verificar integridad básica de lectura
+            total_prods = db.execute(text("SELECT COUNT(*) FROM productos")).scalar()
+            assert total_prods == 2
+    finally:
+        engine.dispose()

@@ -1,5 +1,5 @@
 from typing import Optional
-from datetime import date
+from datetime import date, datetime
 from pydantic import BaseModel, ConfigDict, Field, AliasChoices
 from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy import func
@@ -10,6 +10,7 @@ from app.core.database import get_db
 from app.core.exceptions import BusinessValidationError, EntityNotFoundError
 from app.modules.finanzas.models import PagoEmpleado
 from app.modules.finanzas.service import FinanzasService, CajaService, _parse_date_range
+from app.modules.sistema.auditoria import registrar_auditoria
 from app.modules.usuarios.models import Usuario
 
 
@@ -22,6 +23,12 @@ class PagoEmpleadoCreate(BaseModel):
     categoria: Optional[str] = None
     monto: float = Field(..., gt=0, allow_inf_nan=False)
     notas: Optional[str] = None
+    periodo_cubierto: Optional[str] = Field(default=None, max_length=100, validation_alias=AliasChoices("periodo_cubierto", "periodoCubierto"))
+    periodo_inicio: Optional[str] = Field(default=None, max_length=20, validation_alias=AliasChoices("periodo_inicio", "periodoInicio"))
+    periodo_fin: Optional[str] = Field(default=None, max_length=20, validation_alias=AliasChoices("periodo_fin", "periodoFin"))
+    metodo_pago: Optional[str] = Field(default=None, max_length=40, validation_alias=AliasChoices("metodo_pago", "metodoPago"))
+    beneficiario: Optional[str] = Field(default=None, max_length=150)
+    comprobante_ref: Optional[str] = Field(default=None, max_length=150, validation_alias=AliasChoices("comprobante_ref", "comprobanteRef"))
 
 
 class CategoriaMovimientoCreate(BaseModel):
@@ -73,17 +80,23 @@ def listar_pagos(
     fecha_inicio: Optional[str] = Query(default=None),
     fecha_fin: Optional[str] = Query(default=None),
     categoria: Optional[str] = Query(default=None),
+    periodo_cubierto: Optional[str] = Query(default=None),
     id_empleado: Optional[int] = Query(default=None),
+    incluir_anulados: bool = Query(default=False),
     db: Session = Depends(get_db),
 ):
     fi, ff = _parse_date_range(fecha_inicio, fecha_fin)
     q = db.query(PagoEmpleado)
+    if not incluir_anulados:
+        q = q.filter(PagoEmpleado.anulado.is_not(True))
     if fi:
         q = q.filter(PagoEmpleado.fecha >= fi)
     if ff:
         q = q.filter(PagoEmpleado.fecha <= ff)
     if id_empleado is not None:
         q = q.filter(PagoEmpleado.id_empleado == id_empleado)
+    if periodo_cubierto:
+        q = q.filter(func.lower(PagoEmpleado.periodo_cubierto).contains(periodo_cubierto.strip().lower()))
     if categoria:
         cat_norm = categoria.strip().lower()
         q = q.filter(
@@ -95,26 +108,45 @@ def listar_pagos(
 
 
 @pagos_router.get("/{id_empleado}")
-def listar_pagos_por_empleado(id_empleado: int, db: Session = Depends(get_db)):
-    pagos = (
-        db.query(PagoEmpleado)
-        .filter(PagoEmpleado.id_empleado == id_empleado)
-        .order_by(PagoEmpleado.fecha.desc(), PagoEmpleado.id_pago.desc())
-        .all()
-    )
+def listar_pagos_por_empleado(
+    id_empleado: int,
+    fecha_inicio: Optional[str] = Query(default=None),
+    fecha_fin: Optional[str] = Query(default=None),
+    periodo_cubierto: Optional[str] = Query(default=None),
+    incluir_anulados: bool = Query(default=False),
+    db: Session = Depends(get_db),
+):
+    fi, ff = _parse_date_range(fecha_inicio, fecha_fin)
+    q = db.query(PagoEmpleado).filter(PagoEmpleado.id_empleado == id_empleado)
+    if not incluir_anulados:
+        q = q.filter(PagoEmpleado.anulado.is_not(True))
+    if fi:
+        q = q.filter(PagoEmpleado.fecha >= fi)
+    if ff:
+        q = q.filter(PagoEmpleado.fecha <= ff)
+    if periodo_cubierto:
+        q = q.filter(func.lower(PagoEmpleado.periodo_cubierto).contains(periodo_cubierto.strip().lower()))
+    pagos = q.order_by(PagoEmpleado.fecha.desc(), PagoEmpleado.id_pago.desc()).all()
     return [p.to_dict() for p in pagos]
 
 
 @pagos_router.post("", status_code=status.HTTP_201_CREATED)
 @pagos_router.post("/", status_code=status.HTTP_201_CREATED, include_in_schema=False)
-def registrar_pago(payload: PagoEmpleadoCreate, db: Session = Depends(get_db)):
+def registrar_pago(
+    payload: PagoEmpleadoCreate,
+    db: Session = Depends(get_db),
+    actor: CurrentUser = Depends(require_roles("ADMIN")),
+):
     # id_empleado=0 representa los gastos generales en la interfaz de contabilidad.
+    beneficiario_default = payload.beneficiario
     if payload.id_empleado:
         empleado = db.get(Usuario, payload.id_empleado)
         if not empleado:
             raise EntityNotFoundError("Empleado", payload.id_empleado)
         if not any(link.estado == 1 and link.rol and link.rol.nombre in ("MECANICO", "ADMIN") for link in empleado.roles):
             raise BusinessValidationError("Seleccione un empleado activo del taller")
+        if not beneficiario_default:
+            beneficiario_default = empleado.nombre_completo
     fecha_parsed = date.today()
     if payload.fecha:
         try:
@@ -123,6 +155,17 @@ def registrar_pago(payload: PagoEmpleadoCreate, db: Session = Depends(get_db)):
             raise BusinessValidationError("La fecha del gasto debe tener formato AAAA-MM-DD")
 
     categoria_validada = FinanzasService.validar_categoria_egreso(db, payload.categoria, payload.concepto)
+    metodo_norm = payload.metodo_pago.strip().upper() if payload.metodo_pago else None
+    if metodo_norm and metodo_norm not in ("EFECTIVO", "TRANSFERENCIA", "TARJETA", "OTRO"):
+        raise BusinessValidationError("Método de pago inválido. Use EFECTIVO, TRANSFERENCIA, TARJETA u OTRO.")
+
+    p_inicio, p_fin = _parse_date_range(payload.periodo_inicio, payload.periodo_fin)
+    periodo_txt = payload.periodo_cubierto
+    if not periodo_txt and (p_inicio or p_fin):
+        if p_inicio and p_fin:
+            periodo_txt = f"{p_inicio.isoformat()} a {p_fin.isoformat()}"
+        else:
+            periodo_txt = (p_inicio or p_fin).isoformat()
 
     nuevo = PagoEmpleado(
         id_empleado=payload.id_empleado,
@@ -131,18 +174,53 @@ def registrar_pago(payload: PagoEmpleadoCreate, db: Session = Depends(get_db)):
         categoria=categoria_validada,
         monto=float(payload.monto),
         notas=payload.notas,
+        periodo_cubierto=periodo_txt,
+        periodo_inicio=p_inicio,
+        periodo_fin=p_fin,
+        metodo_pago=metodo_norm,
+        beneficiario=beneficiario_default,
+        comprobante_ref=payload.comprobante_ref,
+        id_usuario_registro=actor.id_usuario,
+        anulado=False,
     )
     db.add(nuevo)
+    db.flush()
+    registrar_auditoria(
+        db,
+        actor.id_usuario,
+        "PAGO_EGRESO_REGISTRADO",
+        "PagoEmpleado",
+        nuevo.id_pago,
+        f"Egreso '{nuevo.concepto}' ({nuevo.categoria}) por ${nuevo.monto:.2f}"
+        + (f" periodo={nuevo.periodo_cubierto}" if nuevo.periodo_cubierto else ""),
+    )
     db.commit()
     db.refresh(nuevo)
     return nuevo.to_dict()
 
 
 @pagos_router.delete("/{id_pago}", status_code=status.HTTP_204_NO_CONTENT)
-def eliminar_pago(id_pago: int, db: Session = Depends(get_db)):
+def eliminar_pago(
+    id_pago: int,
+    motivo: Optional[str] = Query(default="Anulación administrativa"),
+    db: Session = Depends(get_db),
+    actor: CurrentUser = Depends(require_roles("ADMIN")),
+):
     pago = db.query(PagoEmpleado).filter(PagoEmpleado.id_pago == id_pago).first()
-    if pago:
-        db.delete(pago)
+    if pago and not pago.anulado:
+        # HU-53 / Fase 5: Anulación lógica auditable en lugar de borrado físico silencioso
+        pago.anulado = True
+        pago.motivo_anulacion = (motivo or "Anulación administrativa").strip()[:300]
+        pago.anulado_por = actor.id_usuario
+        pago.fecha_anulacion = datetime.now()
+        registrar_auditoria(
+            db,
+            actor.id_usuario,
+            "PAGO_EGRESO_ANULADO",
+            "PagoEmpleado",
+            pago.id_pago,
+            f"Anulado egreso #{pago.id_pago} ({pago.concepto} ${pago.monto:.2f}): {pago.motivo_anulacion}",
+        )
         db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 

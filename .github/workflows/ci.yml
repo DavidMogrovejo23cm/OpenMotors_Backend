@@ -1,0 +1,65 @@
+name: CI Backend OpenMotors
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  tests-sqlite:
+    name: Pruebas de regresión e integridad (SQLite)
+    runs-on: ubuntu-latest
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      JWT_SECRET: "ci-local-test-secret-not-for-production"
+      DATABASE_URL: "sqlite:///:memory:"
+      SEED_DEMO_DATA: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest httpx
+      - name: Ejecutar suite completa de backend (SQLite)
+        run: pytest -p no:cacheprovider -v tests
+      - name: Comprobar migración idempotente en SQLite limpio
+        run: |
+          python -c "import os, tempfile; d = tempfile.mkdtemp(prefix='ci_mig_'); os.environ['DATABASE_URL'] = f'sqlite:///{d}/ci_mig.sqlite'; os.environ['SEED_DEMO_DATA'] = 'false'; from sqlalchemy import inspect; from app.core.database import engine; from app.core.seeder import init_db_and_seed; init_db_and_seed(); init_db_and_seed(); insp = inspect(engine); cols_reg = {c['name'] for c in insp.get_columns('registros')}; cols_fac = {c['name'] for c in insp.get_columns('facturas')}; assert 'ultimo_cambio_trabajo' in cols_reg; assert 'metodo_pago' in cols_fac and 'referencia_pago' in cols_fac; print('Migración idempotente SQLite OK')"
+
+  tests-postgresql:
+    name: Validación PostgreSQL real (migraciones, concurrencia y secuencias)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: openmotors_ci
+          POSTGRES_PASSWORD: openmotors_ci_pass
+          POSTGRES_DB: openmotors_ci_db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      JWT_SECRET: "ci-local-test-secret-not-for-production"
+      PG_TEST_DATABASE_URL: "postgresql://openmotors_ci:openmotors_ci_pass@localhost:5432/openmotors_ci_db"
+      SEED_DEMO_DATA: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest httpx
+      - name: Ejecutar pruebas de integración en PostgreSQL real
+        run: pytest -p no:cacheprovider -v tests/test_postgresql_staging.py

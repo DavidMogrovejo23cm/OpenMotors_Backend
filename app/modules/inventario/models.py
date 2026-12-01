@@ -27,13 +27,15 @@ class Producto(Base):
 
     id_producto = Column("id_producto", Integer, primary_key=True, index=True, autoincrement=True)
     codigo_barras = Column("codigo_barras", String(100), nullable=True, index=True)
-    codigo_proveedor = Column("codigo_proveedor", String(50), nullable=False, default="PROV-001")
-    codigo_distribuidor = Column("codigo_distribuidor", String(50), nullable=False, default="DIST-001")
+    codigo_proveedor = Column("codigo_proveedor", String(50), nullable=False, default="")
+    codigo_distribuidor = Column("codigo_distribuidor", String(50), nullable=False, default="")
     codigo_personal = Column("codigo_personal", String(50), nullable=False, unique=True, index=True)
     nombre = Column("nombre", String(150), nullable=False)
     marca = Column("marca", String(100), nullable=True, default="Genérico")
     proveedor = Column("proveedor", String(150), nullable=True)
     descripcion = Column("descripcion", String(500), nullable=False, default="")
+    unidad_medida = Column("unidad_medida", String(30), nullable=False, default="UNIDAD")
+    activo = Column("activo", Boolean, nullable=False, default=True)
     costo = Column("costo", Float, nullable=False, default=0.0)
     pvp = Column("pvp", Float, nullable=False, default=0.0)
     stock = Column("stock", Integer, nullable=False, default=0)
@@ -61,14 +63,16 @@ class Producto(Base):
     def to_dict(self) -> dict:
         data = {
             "id_producto": self.id_producto,
-            "codigo_barras": self.codigo_barras or self.codigo_personal,
-            "codigo_proveedor": self.codigo_proveedor,
-            "codigo_distribuidor": self.codigo_distribuidor,
+            "codigo_barras": self.codigo_barras,
+            "codigo_proveedor": self.codigo_proveedor or "",
+            "codigo_distribuidor": self.codigo_distribuidor or "",
             "codigo_personal": self.codigo_personal,
             "nombre": self.nombre,
             "marca": self.marca or "Genérico",
             "proveedor": self.proveedor,
             "descripcion": self.descripcion,
+            "unidad_medida": self.unidad_medida or "UNIDAD",
+            "activo": bool(self.activo if self.activo is not None else True),
             "costo": round(float(self.costo or 0.0), 2),
             "pvp": round(float(self.pvp or 0.0), 2),
             "stock": int(self.stock or 0),
@@ -127,6 +131,7 @@ class MovimientoKardex(Base):
             "id_producto": self.id_producto,
             "producto_nombre": self.producto.nombre if self.producto else None,
             "codigo_personal": self.producto.codigo_personal if self.producto else None,
+            "codigo_barras": self.producto.codigo_barras if self.producto else None,
             "tipo_movimiento": self.tipo_movimiento,
             "origen": self.origen,
             "cantidad": self.cantidad,

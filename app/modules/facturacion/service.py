@@ -98,10 +98,43 @@ class FacturaService:
         if scoped_query(db, Registro).filter(Registro.id_factura == id_factura, Registro.monto_pagado > 0).first():
             raise BusinessValidationError("La orden tiene pagos registrados; no se puede alterar el comprobante")
         if not scoped_query(db, Registro).filter_by(id_factura=id_factura).first():
-            from app.modules.inventario.movimientos import bloquear_producto, mover
-            for det in scoped_query(db, DetalleFactura).filter_by(id_factura=id_factura).all():
-                if det.id_producto:
-                    mover(db, bloquear_producto(db, det.id_producto), det.cantidad, "ANULACION_FACTURA", db.info.get("actor").id_usuario if db.info.get("actor") else None, motivo=f"Anulación factura #{id_factura}")
+            from app.modules.inventario.movimientos import bloquear_productos_ordenados, mover
+            dets = scoped_query(db, DetalleFactura).filter_by(id_factura=id_factura).all()
+            prod_ids = [det.id_producto for det in dets if det.id_producto]
+            prods_map = bloquear_productos_ordenados(db, prod_ids) if prod_ids else {}
+            actor_id = db.info.get("actor").id_usuario if db.info.get("actor") else None
+            for det in dets:
+                if det.id_producto and det.id_producto in prods_map:
+                    mover(
+                        db,
+                        prods_map[det.id_producto],
+                        det.cantidad,
+                        "ANULACION_FACTURA",
+                        actor_id,
+                        motivo=f"Anulación factura #{id_factura}",
+                    )
+            if (
+                str(factura.origen_venta or "").upper() == "INVENTARIO"
+                and str(factura.metodo_pago or "").upper() == "EFECTIVO"
+                and float(factura.costo_total or 0) > 0
+            ):
+                from app.modules.finanzas.service import CajaService
+                CajaService.revertir_venta_mostrador_efectivo_si_abierta(
+                    db,
+                    id_factura=id_factura,
+                    monto=float(factura.costo_total or 0),
+                    actor_id=actor_id or 0,
+                )
+        from app.modules.sistema.auditoria import registrar_auditoria
+        actor = db.info.get("actor")
+        registrar_auditoria(
+            db,
+            actor.id_usuario if actor else None,
+            "FACTURA_ANULADA",
+            "Factura",
+            id_factura,
+            f"Factura #{id_factura} anulada (total ${float(factura.costo_total or 0):.2f}, cliente: {factura.cliente_nombre or 'N/A'})",
+        )
         db.delete(factura)
         db.commit()
 
@@ -132,11 +165,15 @@ class DetalleFacturaService:
             prod = db.query(Producto).filter(Producto.id_producto == payload.id_producto).first()
             if not prod:
                 raise EntityNotFoundError("Producto", payload.id_producto)
+            if prod.activo is False:
+                raise BusinessValidationError(f"El producto '{prod.nombre}' está desactivado y no puede agregarse al comprobante")
             precio_unit = (
                 float(payload.precio_unitario)
                 if payload.precio_unitario is not None
                 else float(prod.pvp)
             )
+            if not es_descuento and precio_unit < 0:
+                raise BusinessValidationError("El precio unitario no puede ser negativo")
             if not descripcion:
                 descripcion = prod.nombre
         else:
@@ -146,10 +183,10 @@ class DetalleFacturaService:
             if not descripcion:
                 descripcion = "Servicio mecánico"
 
-        subtotal = (
-            float(payload.subtotal)
-            if payload.subtotal is not None
-            else round(cantidad * precio_unit, 2)
+        # P0-08: El servidor calcula siempre el subtotal con precisión Decimal (ignora subtotal enviado por cliente)
+        from decimal import Decimal, ROUND_HALF_UP
+        subtotal = float(
+            (Decimal(str(cantidad)) * Decimal(str(precio_unit))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         )
 
         nuevo = DetalleFactura(
@@ -157,7 +194,7 @@ class DetalleFacturaService:
             id_producto=payload.id_producto,
             descripcion=descripcion,
             cantidad=cantidad,
-            precio_unitario=precio_unit,
+            precio_unitario=round(precio_unit, 2),
             subtotal=subtotal,
         )
         db.add(nuevo)
@@ -166,6 +203,9 @@ class DetalleFacturaService:
             from app.modules.inventario.movimientos import asegurar_consumo, bloquear_producto, mover, OperacionInventario
             reg = scoped_query(db, Registro).filter_by(id_factura=factura.id_factura).first()
             if reg:
+                if reg.estado in (2, 3):
+                    from app.modules.taller.flujo import validar_consumo_orden
+                    validar_consumo_orden(db, reg, id_producto=payload.id_producto, cantidad_adicional=cantidad)
                 total = db.query(func.sum(DetalleFactura.cantidad)).filter_by(id_factura=factura.id_factura, id_producto=payload.id_producto).scalar()
                 mov = asegurar_consumo(db, reg.id_registro, payload.id_producto, int(total), "DETALLE_FACTURA", db.info.get("actor").id_usuario if db.info.get("actor") else None)
             else:
@@ -173,6 +213,9 @@ class DetalleFacturaService:
             db.add(OperacionInventario(clave=f"detalle:{nuevo.id_detalle}", huella="detalle", resultado={"id_movimiento": mov.id_movimiento if mov else None, "id_factura": factura.id_factura}))
         db.flush()
         factura.costo_total = round(float(db.query(func.coalesce(func.sum(DetalleFactura.subtotal), 0)).filter_by(id_factura=factura.id_factura).scalar()), 2)
+        reg_sync = scoped_query(db, Registro).filter_by(id_factura=factura.id_factura).first()
+        if reg_sync:
+            reg_sync.costo_total = factura.costo_total
         db.commit()
         db.refresh(nuevo)
         return nuevo
@@ -183,16 +226,66 @@ class DetalleFacturaService:
         if not det:
             raise EntityNotFoundError("Detalle de factura", id_detalle)
 
-        if scoped_query(db, Registro).filter(Registro.id_factura == det.id_factura, Registro.monto_pagado > 0).first():
+        reg = scoped_query(db, Registro).filter(Registro.id_factura == det.id_factura).first()
+        if reg and float(reg.monto_pagado or 0) > 0:
             raise BusinessValidationError("La orden tiene pagos registrados; no se puede alterar el comprobante")
         id_factura = det.id_factura
-        if det.id_producto and not scoped_query(db, Registro).filter_by(id_factura=id_factura).first():
-            from app.modules.inventario.movimientos import bloquear_producto, mover
-            mover(db, bloquear_producto(db, det.id_producto), det.cantidad, "ANULACION_FACTURA", db.info.get("actor").id_usuario if db.info.get("actor") else None, motivo=f"Anulación detalle #{det.id_detalle}")
+        id_prod = det.id_producto
+        cant_det = int(det.cantidad or 0)
+        actor_id = db.info.get("actor").id_usuario if db.info.get("actor") else None
+
         db.delete(det)
         db.flush()
+
+        if id_prod and cant_det > 0:
+            from app.modules.inventario.movimientos import bloquear_producto, mover, consumo_neto, devoluciones_orden
+            if not reg:
+                mover(
+                    db,
+                    bloquear_producto(db, id_prod),
+                    cant_det,
+                    "ANULACION_FACTURA",
+                    actor_id,
+                    motivo=f"Anulación detalle #{id_detalle} de factura #{id_factura}",
+                )
+            else:
+                # Reversión exacta y segura en factura vinculada a orden:
+                # calcular consumo justificado remanente = max(detalles restantes, retirado_vigente)
+                restante_detalles = int(
+                    db.query(func.coalesce(func.sum(DetalleFactura.cantidad), 0))
+                    .filter_by(id_factura=id_factura, id_producto=id_prod)
+                    .scalar()
+                    or 0
+                )
+                retirado_reservas = int(
+                    db.query(func.coalesce(func.sum(ReservaRepuesto.cantidad), 0))
+                    .filter(
+                        ReservaRepuesto.id_registro == reg.id_registro,
+                        ReservaRepuesto.id_producto == id_prod,
+                        ReservaRepuesto.estado == "RETIRADO",
+                    )
+                    .scalar()
+                    or 0
+                )
+                retirado_vigente = max(0, retirado_reservas - devoluciones_orden(db, reg.id_registro, id_prod))
+                justificado = max(restante_detalles, retirado_vigente)
+                consumido_actual = consumo_neto(db, reg.id_registro, id_prod)
+                exceso = consumido_actual - justificado
+                if exceso > 0:
+                    mover(
+                        db,
+                        bloquear_producto(db, id_prod),
+                        exceso,
+                        "ANULACION_DETALLE_ORDEN",
+                        actor_id,
+                        orden=reg.id_registro,
+                        motivo=f"Reversión por eliminación de detalle #{id_detalle} en orden #{reg.id_registro}",
+                    )
+
         factura = FacturaService.obtener_por_id(db, id_factura)
         factura.costo_total = round(float(db.query(func.coalesce(func.sum(DetalleFactura.subtotal), 0)).filter_by(id_factura=id_factura).scalar()), 2)
+        if reg:
+            reg.costo_total = factura.costo_total
         db.commit()
 
 
@@ -406,19 +499,53 @@ class NotaDeVentaService:
         if not nota:
             raise EntityNotFoundError("Nota de Venta", id_nota_venta)
 
-        if nota.estado_pago == "PAGADO":
-            raise BusinessValidationError("La nota de venta ya fue pagada")
-        from app.modules.taller.pagos import registrar_abono
+        from app.modules.taller.pagos import registrar_abono, PagoOrden
         reg = scoped_query(db, Registro).filter(Registro.id_registro == nota.id_registro).with_for_update(of=Registro).first()
         if not reg:
             raise EntityNotFoundError("Orden", nota.id_registro)
         db.refresh(nota)
+
+        # P1-06: Verificar idempotencia ANTES de rechazar estado PAGADO
+        if payload.id_operacion:
+            prev_pago = (
+                scoped_query(db, PagoOrden)
+                .filter_by(id_registro=reg.id_registro, id_operacion=payload.id_operacion)
+                .first()
+            )
+            if prev_pago:
+                if (
+                    float(prev_pago.monto) != float(payload.monto_recibido or 0.0)
+                    or prev_pago.metodo != (payload.metodo_pago or "").strip().upper()
+                    or prev_pago.referencia != payload.numero_referencia
+                ):
+                    raise BusinessValidationError("La operación ya existe con otros datos de pago")
+                return {
+                    "exito": True,
+                    "idempotente": True,
+                    "mensaje": f"Pago ya procesado previamente para Nota de Venta #{nota.numero_nota_venta}.",
+                    "estado_pago": nota.estado_pago,
+                    "estado_orden": reg.estado,
+                    "monto_pagado": round(float(reg.monto_pagado or 0.0), 2),
+                    "saldo_pendiente": round(max(0.0, float(nota.total or 0.0) - float(reg.monto_pagado or 0.0)), 2),
+                    "nota_de_venta": nota.to_dict(),
+                    "resumen_financiero": {
+                        "total_ingreso": nota.total,
+                        "costo_repuestos": nota.costo_repuestos_taller,
+                        "pago_mecanico": nota.pago_mecanico,
+                        "ganancia_neta": nota.ganancia_neta_taller,
+                    },
+                    "alertas_stock_minimo": [],
+                }
+
         if nota.estado_pago == "PAGADO":
             raise BusinessValidationError("La nota de venta ya fue pagada")
         reg.costo_total = nota.total
         monto = float(payload.monto_recibido or 0.0)
+        metodo_norm = (payload.metodo_pago or "").strip().upper()
+        if not metodo_norm:
+            raise BusinessValidationError("El método de pago es obligatorio")
 
-        registrar_abono(db, reg, monto, payload.metodo_pago or "EFECTIVO", payload.id_usuario_cajero, payload.numero_referencia, payload.id_operacion)
+        registrar_abono(db, reg, monto, metodo_norm, payload.id_usuario_cajero, payload.numero_referencia, payload.id_operacion)
         if reg.estado_pago == "PARCIAL":
             nota.estado_pago = "PARCIAL"
             db.commit()
@@ -428,7 +555,7 @@ class NotaDeVentaService:
 
         ahora = datetime.now()
         nota.estado_pago = "PAGADO"
-        nota.metodo_pago = (payload.metodo_pago or "EFECTIVO").upper()
+        nota.metodo_pago = metodo_norm
         nota.numero_referencia_pago = payload.numero_referencia
         nota.comprobante_url = payload.comprobante_url
         nota.fecha_pago = ahora
@@ -441,7 +568,16 @@ class NotaDeVentaService:
                 required[item.id_producto] = required.get(item.id_producto, 0) + float(item.cantidad)
         alertas_reposicion = []
         for product_id, qty in sorted(required.items()):
-            asegurar_consumo(db, nota.id_registro, product_id, qty, "COBRO_NOTA_VENTA", payload.id_usuario_cajero, cerrar_reservas=True)
+            asegurar_consumo(
+                db,
+                nota.id_registro,
+                product_id,
+                qty,
+                "COBRO_NOTA_VENTA",
+                payload.id_usuario_cajero,
+                cerrar_reservas=True,
+                permitir_en_cobro=True,
+            )
             prod = db.query(Producto).filter_by(id_producto=product_id).first()
             if prod.alerta_stock_minimo:
                 alertas_reposicion.append({"id_producto": product_id, "nombre": prod.nombre, "stock_actual": prod.stock, "stock_minimo": prod.stock_minimo})
@@ -523,25 +659,42 @@ class NotaDeVentaService:
         if fi and ff and fi > ff:
             raise BusinessValidationError("La fecha de inicio no puede ser mayor que la fecha final")
 
+        from app.modules.finanzas.service import FinanzasService
+        resumen_fin = FinanzasService.resumen_financiero_periodo(
+            db, fecha_inicio=fecha_inicio, fecha_fin=fecha_fin
+        )
+
         q = scoped_query(db, NotaDeVenta).filter(NotaDeVenta.estado_pago == "PAGADO")
         if fi:
             q = q.filter(NotaDeVenta.fecha_pago >= datetime.combine(fi, datetime.min.time()))
         if ff:
             q = q.filter(NotaDeVenta.fecha_pago <= datetime.combine(ff, datetime.max.time()))
         notas_pagadas = q.all()
-        total_ingresos = sum(float(n.total or 0.0) for n in notas_pagadas)
+        ingresos_notas_pagadas = sum(float(n.total or 0.0) for n in notas_pagadas)
         total_costo_repuestos = sum(float(n.costo_repuestos_taller or 0.0) for n in notas_pagadas)
         total_pago_mecanicos = sum(float(n.pago_mecanico or 0.0) for n in notas_pagadas)
-        ganancia_neta_total = sum(float(n.ganancia_neta_taller or 0.0) for n in notas_pagadas)
+        ganancia_neta_notas = sum(float(n.ganancia_neta_taller or 0.0) for n in notas_pagadas)
 
+        # P1-07: Fuente única reconciliada con /api/finanzas/resumen-periodo
         return {
             "fecha_inicio": fi.isoformat() if fi else None,
             "fecha_fin": ff.isoformat() if ff else None,
             "total_notas_cobradas": len(notas_pagadas),
-            "ingresos_totales": round(total_ingresos, 2),
+            "ingresos_notas_pagadas": round(ingresos_notas_pagadas, 2),
+            "ingresos_servicios": resumen_fin["ingresos_servicios"],
+            "ingresos_mostrador": resumen_fin["ingresos_mostrador"],
+            "ingresos_totales": resumen_fin["total_ingresos"],
+            "total_ingresos": resumen_fin["total_ingresos"],
+            "total_egresos": resumen_fin["total_egresos"],
+            "egresos_totales": resumen_fin["total_egresos"],
+            "balance_neto": resumen_fin["balance_neto"],
+            "saldo_neto": resumen_fin["balance_neto"],
+            "desglose_metodos": resumen_fin["desglose_metodos"],
+            "ingresos_sin_metodo_clasificado": resumen_fin.get("ingresos_sin_metodo_clasificado", 0.0),
+            "nota_conciliacion": resumen_fin.get("nota_conciliacion"),
             "costo_total_repuestos": round(total_costo_repuestos, 2),
             "pago_total_mecanicos": round(total_pago_mecanicos, 2),
-            "ganancia_neta_taller": round(ganancia_neta_total, 2),
+            "ganancia_neta_taller": round(ganancia_neta_notas, 2),
         }
 
 

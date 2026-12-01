@@ -141,17 +141,20 @@ def test_asignar_mecanico_a_orden(client: TestClient):
     """Proceso 6: Asignar el mecánico que realizará la reparación en la orden."""
     headers = get_auth_headers(client)
 
+    from datetime import date, timedelta
+    fecha_futura = (date.today() + timedelta(days=2)).isoformat() + "T17:00:00"
     payload = {
         "id_mecanico": 3,  # Usuario mecánico o encargado existente
         "observaciones": "Asignado para cambio inmediato de pastillas delanteras",
-        "fecha_entrega_estimada": "2026-11-12T17:00:00",
+        "fecha_entrega_estimada": fecha_futura,
     }
     res = client.post("/api/reservas/asignar-mecanico/1", json=payload, headers=headers)
     assert res.status_code == 200
     data = res.json()
     assert data["exito"] is True
     assert data["id_encargado"] == 3
-    assert data["estado_orden"] == 1  # En proceso / reparación
+    # P0-07: Asignar mecánico no debe saltar recepción/diagnóstico avanzando estado 0 -> 1
+    assert data["estado_orden"] == 0
 
 
 def test_retirar_repuesto_para_instalacion_proceso_7(client: TestClient):

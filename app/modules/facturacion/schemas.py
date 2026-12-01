@@ -36,9 +36,9 @@ class DetalleFacturaCreate(BaseModel):
     id_factura: int = Field(..., validation_alias=AliasChoices("id_factura", "idFactura"))
     id_producto: Optional[int] = Field(default=None, validation_alias=AliasChoices("id_producto", "idProducto"))
     descripcion: Optional[str] = None
-    cantidad: int = 1
-    precio_unitario: Optional[float] = Field(default=None, validation_alias=AliasChoices("precio_unitario", "precioUnitario"))
-    subtotal: Optional[float] = None
+    cantidad: int = Field(default=1, ge=1)
+    precio_unitario: Optional[float] = Field(default=None, allow_inf_nan=False, validation_alias=AliasChoices("precio_unitario", "precioUnitario"))
+    subtotal: Optional[float] = Field(default=None, allow_inf_nan=False)
 
 
 class PrepararCobroRequest(BaseModel):
@@ -46,8 +46,8 @@ class PrepararCobroRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     id_registro: int = Field(..., validation_alias=AliasChoices("id_registro", "idRegistro"))
-    descuento: Optional[float] = 0.0
-    tarifa_hora_mecanico: Optional[float] = Field(default=10.0, validation_alias=AliasChoices("tarifa_hora_mecanico", "tarifaHoraMecanico"))
+    descuento: Optional[float] = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    tarifa_hora_mecanico: Optional[float] = Field(default=10.0, ge=0.0, allow_inf_nan=False, validation_alias=AliasChoices("tarifa_hora_mecanico", "tarifaHoraMecanico"))
     observaciones: Optional[str] = None
 
 
@@ -55,7 +55,7 @@ class ConfirmarPagoRequest(BaseModel):
     """Registro y confirmación del pago para emisión de Nota de Venta (Procesos 11, 11.1 y 12)."""
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
-    metodo_pago: str = Field(default="EFECTIVO", validation_alias=AliasChoices("metodo_pago", "metodoPago"))  # EFECTIVO, TRANSFERENCIA, TARJETA
+    metodo_pago: str = Field(..., min_length=1, validation_alias=AliasChoices("metodo_pago", "metodoPago"))  # EFECTIVO, TRANSFERENCIA, TARJETA
     monto_recibido: float = Field(..., gt=0.0, allow_inf_nan=False, validation_alias=AliasChoices("monto_recibido", "montoRecibido", "monto"))
     numero_referencia: Optional[str] = Field(default=None, max_length=100, validation_alias=AliasChoices("numero_referencia", "numeroReferencia"))
     comprobante_url: Optional[str] = Field(default=None, validation_alias=AliasChoices("comprobante_url", "comprobanteUrl"))

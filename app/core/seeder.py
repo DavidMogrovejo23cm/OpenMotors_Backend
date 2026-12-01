@@ -34,6 +34,11 @@ from app.modules.taller.models import (  # noqa: F401
     DiagnosticoVehiculo,
     DetalleDiagnostico,
     RecepcionVehiculo,
+    TrabajoSolicitado,
+    OrdenMecanico,
+    RecomendacionOrden,
+    EnlaceSeguimiento,
+    NotificacionCliente,
 )
 from app.modules.combustible.models import CargaCombustible, AppConfig  # noqa: F401
 from app.modules.taller.pagos import PagoOrden  # noqa: F401

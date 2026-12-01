@@ -1,3 +1,4 @@
+from typing import Optional
 from fastapi import APIRouter, Depends, UploadFile, File, Form, Response, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
@@ -72,12 +73,14 @@ def eliminar_vehiculo(id_vehiculo: int, db: Session = Depends(get_db)):
 
 @vehiculos_router.post("/upload")
 def subir_imagen_vehiculo(
-    archivo: UploadFile = File(...),
+    archivo: Optional[UploadFile] = File(default=None),
+    file: Optional[UploadFile] = File(default=None),
     placa: str = Form("vehiculo"),
 ):
-    if not archivo or not archivo.filename:
+    upload = archivo or file
+    if not upload or not upload.filename:
         return JSONResponse(status_code=400, content={"error": "El archivo está vacío"})
-    url = storage_service.upload_file(archivo, "vehiculos", f"vehiculo_{placa}")
+    url = storage_service.upload_file(upload, "vehiculos", f"vehiculo_{placa}")
     return {"url": url}
 
 

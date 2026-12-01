@@ -213,6 +213,7 @@ def test_workshop_records_and_invoicing(client: TestClient):
             "costo_total": 25.0,
             "kilometraje": 4000,
             "estado": 0,
+            "flujo_integrado": False,
         },
         headers=headers,
     )
@@ -373,6 +374,7 @@ def test_quick_accounts_diagnosticos_proveedores_and_stock_restore(client: TestC
             "id_carro": id_carro_qa,
             "id_registro": rec.json()["id_registro"],
             "id_mecanico": id_admin,
+            "origen_diagnostico": "CRITERIO_TECNICO",
             "kilometraje_ingreso": 650,
             "observaciones_generales": "Frenos delanteros requieren ajuste pronto",
             "detalles": [

@@ -109,6 +109,7 @@ def test_flujo_escaneo_movil_entrada_y_salida(client: TestClient):
     payload_salida_exceso = {
         "codigo_barras": codigo_barras_test,
         "cantidad": 5,
+        "motivo": "Intento de retiro superior al stock disponible",
     }
     out_fail = client.post("/api/kardex/salida", json=payload_salida_exceso, headers=headers)
     assert out_fail.status_code == 400

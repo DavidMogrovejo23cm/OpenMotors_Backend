@@ -19,6 +19,8 @@ class Factura(Base):
     cliente_direccion = Column("cliente_direccion", String(255), nullable=True)
     cliente_tipo = Column("cliente_tipo", String(30), nullable=True, default="SISTEMA")
     origen_venta = Column("origen_venta", String(30), nullable=True, default="TALLER")
+    metodo_pago = Column("metodo_pago", String(30), nullable=True)
+    referencia_pago = Column("referencia_pago", String(100), nullable=True)
 
     detalles = relationship("DetalleFactura", back_populates="factura", cascade="all, delete-orphan", lazy="select")
 
@@ -35,6 +37,8 @@ class Factura(Base):
             "cliente_direccion": self.cliente_direccion,
             "cliente_tipo": self.cliente_tipo or "SISTEMA",
             "origen_venta": self.origen_venta or "TALLER",
+            "metodo_pago": self.metodo_pago,
+            "referencia_pago": self.referencia_pago,
         }
 
 

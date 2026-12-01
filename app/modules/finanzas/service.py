@@ -178,11 +178,11 @@ class FinanzasService:
     ) -> Dict[str, Any]:
         """RF-36 / HU-46: Consolidado de cuentas por cobrar agrupado por cliente."""
         registros = db.query(Registro).order_by(Registro.fecha.desc(), Registro.id_registro.desc()).all()
+        dtos = RegistroService.construir_listados_batch(db, registros)
         por_cliente: Dict[int, Dict[str, Any]] = {}
         busqueda = (q or "").strip().lower()
 
-        for reg in registros:
-            dto = RegistroService.construir_listado_dto(db, reg)
+        for dto in dtos:
             saldo = float(dto.get("saldo_pendiente") or 0.0)
             if saldo <= 0.009:
                 continue
@@ -261,15 +261,22 @@ class FinanzasService:
             pagos_q = pagos_q.filter(PagoOrden.fecha <= datetime.combine(ff, datetime.max.time()))
         pagos = pagos_q.all()
 
-        desglose_metodos = {"EFECTIVO": 0.0, "TRANSFERENCIA": 0.0, "TARJETA": 0.0}
+        desglose_metodos = {
+            "EFECTIVO": 0.0,
+            "TRANSFERENCIA": 0.0,
+            "TARJETA": 0.0,
+            "OTRO": 0.0,
+            "SIN_CLASIFICAR": 0.0,
+        }
         ingresos_servicios = 0.0
         for p in pagos:
             m = float(p.monto or 0.0)
             ingresos_servicios += m
-            met = (p.metodo or "EFECTIVO").upper()
+            met_raw = (p.metodo or "").strip().upper()
+            met = met_raw if met_raw in ("EFECTIVO", "TRANSFERENCIA", "TARJETA", "OTRO") else "SIN_CLASIFICAR"
             desglose_metodos[met] = round(desglose_metodos.get(met, 0.0) + m, 2)
 
-        # Incluir abonos históricos sin filas en pagos_orden (misma regla que cobrosDeOrdenes)
+        # Incluir abonos históricos sin filas en pagos_orden sin clasificarlos indebidamente como efectivo
         registros_con_pago_tabla = {p.id_registro for p in db.query(PagoOrden.id_registro).distinct().all()}
         for reg in db.query(Registro).filter(Registro.monto_pagado > 0).all():
             if reg.id_registro in registros_con_pago_tabla:
@@ -279,7 +286,9 @@ class FinanzasService:
                 continue
             if ff and ref_date > ff:
                 continue
-            ingresos_servicios += float(reg.monto_pagado or 0.0)
+            monto_hist = float(reg.monto_pagado or 0.0)
+            ingresos_servicios += monto_hist
+            desglose_metodos["SIN_CLASIFICAR"] = round(desglose_metodos["SIN_CLASIFICAR"] + monto_hist, 2)
 
         # Ventas directas de inventario (origen_venta == 'INVENTARIO' no asociadas a orden)
         ordenes_facturas = {
@@ -290,14 +299,20 @@ class FinanzasService:
             fac_q = fac_q.filter(Factura.fecha_emision >= datetime.combine(fi, datetime.min.time()))
         if ff:
             fac_q = fac_q.filter(Factura.fecha_emision <= datetime.combine(ff, datetime.max.time()))
-        ingresos_mostrador = sum(
-            float(f.costo_total or 0.0)
-            for f in fac_q.all()
-            if f.id_factura not in ordenes_facturas
-        )
+        ingresos_mostrador = 0.0
+        cantidad_ventas_mostrador = 0
+        for f in fac_q.all():
+            if f.id_factura in ordenes_facturas:
+                continue
+            monto_fac = float(f.costo_total or 0.0)
+            ingresos_mostrador += monto_fac
+            cantidad_ventas_mostrador += 1
+            met_fac_raw = (getattr(f, "metodo_pago", None) or "").strip().upper()
+            met_fac = met_fac_raw if met_fac_raw in ("EFECTIVO", "TRANSFERENCIA", "TARJETA", "OTRO") else "SIN_CLASIFICAR"
+            desglose_metodos[met_fac] = round(desglose_metodos.get(met_fac, 0.0) + monto_fac, 2)
 
-        # Egresos y pagos a empleados
-        gastos_q = db.query(PagoEmpleado)
+        # Egresos y pagos a empleados (excluir anulados)
+        gastos_q = db.query(PagoEmpleado).filter(PagoEmpleado.anulado.is_not(True))
         if fi:
             gastos_q = gastos_q.filter(PagoEmpleado.fecha >= fi)
         if ff:
@@ -306,10 +321,23 @@ class FinanzasService:
 
         egresos_empleados = sum(float(g.monto or 0.0) for g in gastos if g.id_empleado and g.id_empleado > 0)
         egresos_operativos = sum(float(g.monto or 0.0) for g in gastos if not g.id_empleado or g.id_empleado == 0)
+        egresos_por_categoria: Dict[str, float] = {}
+        for g in gastos:
+            cat_nombre = (g.categoria or g.concepto or "Otro").strip()
+            egresos_por_categoria[cat_nombre] = round(
+                egresos_por_categoria.get(cat_nombre, 0.0) + float(g.monto or 0.0), 2
+            )
 
         total_ingresos = round(ingresos_servicios + ingresos_mostrador, 2)
         total_egresos = round(egresos_empleados + egresos_operativos, 2)
         balance_neto = round(total_ingresos - total_egresos, 2)
+        sin_clasificar = round(desglose_metodos.get("SIN_CLASIFICAR", 0.0), 2)
+        nota_conciliacion = (
+            f"Existen ${sin_clasificar:.2f} de cobros o ventas históricas sin método de pago registrado, "
+            "agrupados en SIN_CLASIFICAR sin asignarse automáticamente a EFECTIVO."
+            if sin_clasificar > 0
+            else "Todos los ingresos del período tienen método de pago clasificado y concilian con el total."
+        )
 
         return {
             "fecha_inicio": fi.isoformat() if fi else None,
@@ -318,11 +346,15 @@ class FinanzasService:
             "ingresos_mostrador": round(ingresos_mostrador, 2),
             "total_ingresos": total_ingresos,
             "desglose_metodos": desglose_metodos,
+            "ingresos_sin_metodo_clasificado": sin_clasificar,
+            "nota_conciliacion": nota_conciliacion,
             "egresos_empleados": round(egresos_empleados, 2),
             "egresos_operativos": round(egresos_operativos, 2),
+            "egresos_por_categoria": egresos_por_categoria,
             "total_egresos": total_egresos,
             "balance_neto": balance_neto,
             "cantidad_cobros": len(pagos),
+            "cantidad_ventas_mostrador": cantidad_ventas_mostrador,
             "cantidad_egresos": len(gastos),
         }
 
@@ -560,4 +592,69 @@ class CajaService:
         )
         db.add(mov)
         abierta.total_ingresos = round(float(abierta.total_ingresos or 0.0) + float(monto), 2)
+        abierta.saldo_esperado = nuevo_saldo
+
+    @staticmethod
+    def registrar_venta_mostrador_efectivo_si_abierta(
+        db: Session,
+        *,
+        id_factura: int,
+        monto: float,
+        actor_id: int,
+    ) -> None:
+        """Si hay caja abierta, registra la venta de mostrador en efectivo en la misma transacción."""
+        abierta = CajaService.sesion_abierta(db)
+        if not abierta or float(monto) <= 0:
+            return
+        saldo_ant = CajaService.saldo_actual(db)
+        monto_r = round(float(monto), 2)
+        nuevo_saldo = round(saldo_ant + monto_r, 2)
+        db.add(
+            MovimientoCaja(
+                fecha=datetime.now(),
+                tipo="INGRESO",
+                monto=monto_r,
+                motivo=f"Venta mostrador en efectivo Factura #{id_factura}",
+                referencia=f"FAC-{id_factura:06d}",
+                id_usuario=actor_id,
+                saldo_anterior=saldo_ant,
+                saldo_resultante=nuevo_saldo,
+            )
+        )
+        abierta.total_ingresos = round(float(abierta.total_ingresos or 0.0) + monto_r, 2)
+        abierta.saldo_esperado = nuevo_saldo
+
+    @staticmethod
+    def revertir_venta_mostrador_efectivo_si_abierta(
+        db: Session,
+        *,
+        id_factura: int,
+        monto: float,
+        actor_id: int,
+    ) -> None:
+        """Si hay caja abierta y la venta anulada fue en efectivo, registra la reversión en caja."""
+        abierta = CajaService.sesion_abierta(db)
+        if not abierta or float(monto) <= 0:
+            return
+        monto_r = round(float(monto), 2)
+        saldo_ant = CajaService.saldo_actual(db)
+        if monto_r > saldo_ant:
+            raise BusinessValidationError(
+                f"No se puede anular la venta en efectivo #{id_factura}: saldo insuficiente en caja "
+                f"(disponible: ${saldo_ant:.2f}, requerido: ${monto_r:.2f})"
+            )
+        nuevo_saldo = round(saldo_ant - monto_r, 2)
+        db.add(
+            MovimientoCaja(
+                fecha=datetime.now(),
+                tipo="RETIRO",
+                monto=monto_r,
+                motivo=f"Anulación venta mostrador en efectivo Factura #{id_factura}",
+                referencia=f"FAC-{id_factura:06d}",
+                id_usuario=actor_id,
+                saldo_anterior=saldo_ant,
+                saldo_resultante=nuevo_saldo,
+            )
+        )
+        abierta.total_retiros = round(float(abierta.total_retiros or 0.0) + monto_r, 2)
         abierta.saldo_esperado = nuevo_saldo

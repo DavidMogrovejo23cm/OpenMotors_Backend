@@ -1,6 +1,6 @@
 import secrets
 from typing import Optional
-from fastapi import APIRouter, Body, Depends, Request, UploadFile, File, Form, Response, status
+from fastapi import APIRouter, Body, Depends, Query, Request, UploadFile, File, Form, Response, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
@@ -30,6 +30,35 @@ recuperacion_router = APIRouter(prefix="/api/usuarios/recuperacion", tags=["Recu
 # ENDPOINTS DE USUARIOS (/api/usuarios)
 # ==========================================
 
+@usuarios_router.get("/sugerir-usuario")
+def sugerir_usuario(
+    nombre_completo: str = Query(default=""),
+    candidato: Optional[str] = Query(default=None),
+    excluir_id: Optional[int] = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    """Genera un nombre de usuario único automático a partir de nombre y apellido o valida disponibilidad."""
+    from sqlalchemy import func
+    from app.modules.usuarios.models import Usuario
+
+    sugerido = UsuarioService.generar_nombre_usuario_unico(
+        db,
+        nombre_completo or (candidato or ""),
+        excluir_id=excluir_id,
+    )
+    disponible = True
+    if candidato and candidato.strip():
+        cand = candidato.strip()
+        q = db.query(Usuario).filter(func.lower(Usuario.nombre_usuario) == cand.lower())
+        if excluir_id is not None:
+            q = q.filter(Usuario.id_usuario != excluir_id)
+        disponible = q.first() is None
+    return {
+        "nombre_usuario": sugerido,
+        "disponible": disponible,
+    }
+
+
 @usuarios_router.post("/registro", status_code=status.HTTP_201_CREATED)
 def registro_publico(payload: UsuarioCreate, db: Session = Depends(get_db)):
     """RF-01: Registro público de nuevo cliente con asignación automática de rol CLIENTE."""
@@ -54,8 +83,8 @@ def crear_cliente(
     db: Session = Depends(get_db),
     _: CurrentUser = Depends(require_roles("ADMIN", "MECANICO")),
 ):
-    """Registra internamente a un cliente y entrega una clave temporal una sola vez."""
-    contrasena_temporal = payload.contrasena_temporal or secrets.token_urlsafe(18)
+    """Registra internamente a un cliente y entrega una clave temporal fuerte una sola vez."""
+    contrasena_temporal = payload.contrasena_temporal or f"Om!{secrets.token_hex(3).upper()}{secrets.token_hex(3).lower()}9"
     usuario_in = UsuarioCreate(
         nombre_completo=payload.nombre_completo,
         nombre_usuario=payload.nombre_usuario,
@@ -190,12 +219,14 @@ def obtener_roles_usuario(
 
 @usuarios_router.post("/upload")
 def subir_imagen_perfil(
-    archivo: UploadFile = File(...),
-    _: CurrentUser = Depends(current_user),
+    archivo: Optional[UploadFile] = File(default=None),
+    file: Optional[UploadFile] = File(default=None),
+    actor: CurrentUser = Depends(current_user),
 ):
-    if not archivo or not archivo.filename:
+    upload = archivo or file
+    if not upload or not upload.filename:
         return JSONResponse(status_code=400, content={"error": "El archivo está vacío"})
-    url = storage_service.upload_file(archivo, "perfiles", f"perfil_{_.id_usuario}")
+    url = storage_service.upload_file(upload, "perfiles", f"perfil_{actor.id_usuario}")
     return {"url": url}
 
 

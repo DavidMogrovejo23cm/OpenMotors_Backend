@@ -200,27 +200,47 @@ class RegistroService:
         fecha_ingreso = RegistroService._parse_date(payload.fecha)
         fecha_estimada = RegistroService._parse_estimada_estricta(payload.fecha_entrega_estimada, fecha_ingreso)
         horas_est = getattr(payload, "horas_estimadas", None)
-        if horas_est is not None and float(horas_est) < 0:
-            raise BusinessValidationError("Las horas estimadas no pueden ser negativas")
+        if horas_est is not None and float(horas_est) <= 0:
+            raise BusinessValidationError("Las horas estimadas deben ser mayores a cero")
 
         km_reg = payload.kilometraje if payload.kilometraje is not None else (vehiculo.kilometraje or 0)
+        if km_reg < 0:
+            raise BusinessValidationError("El kilometraje no puede ser negativo")
+        costo_inicial = float(payload.costo_total or 0.0)
+        if costo_inicial < 0:
+            raise BusinessValidationError("El costo total no puede ser negativo")
 
         nuevo = Registro(
             fecha=fecha_ingreso,
             fecha_entrega_estimada=fecha_estimada,
-            horas_estimadas=float(horas_est) if horas_est is not None else None,
+            horas_estimadas=round(float(horas_est), 2) if horas_est is not None else None,
             descripcion=payload.descripcion,
             observaciones=payload.observaciones,
-            costo_total=float(payload.costo_total or 0.0),
+            costo_total=costo_inicial,
             id_vehiculo=payload.id_vehiculo,
             id_encargado=payload.id_encargado,
             id_tipo=payload.id_tipo,
             id_factura=payload.id_factura,
             kilometraje=km_reg,
             estado=EstadoOrden.PENDIENTE,
-            flujo_integrado=getattr(payload, "flujo_integrado", False),
+            flujo_integrado=getattr(payload, "flujo_integrado", True),
         )
         db.add(nuevo)
+        db.flush()
+
+        if nuevo.id_encargado:
+            from app.modules.taller.models import OrdenMecanico
+            actor = db.info.get("actor")
+            db.add(
+                OrdenMecanico(
+                    id_registro=nuevo.id_registro,
+                    id_mecanico=nuevo.id_encargado,
+                    rol_orden="PRINCIPAL",
+                    activo=True,
+                    asignado_por=actor.id_usuario if actor else None,
+                    fecha_asignacion=datetime.now(),
+                )
+            )
 
         # Si el kilometraje de ingreso es mayor al actual de la vehiculo, actualizar la vehiculo
         if km_reg and (vehiculo.kilometraje is None or km_reg > vehiculo.kilometraje):
@@ -233,9 +253,165 @@ class RegistroService:
         return RegistroService.construir_listado_dto(db, nuevo)
 
     @staticmethod
-    def listar_todos_dto(db: Session) -> List[Dict[str, Any]]:
-        regs = scoped_query(db, Registro).order_by(Registro.id_registro.desc()).all()
-        return [RegistroService.construir_listado_dto(db, r) for r in regs]
+    def construir_listados_batch(db: Session, regs: List[Registro]) -> List[Dict[str, Any]]:
+        """Construye DTOs de listado en lote evitando consultas N+1 (4 consultas fijas totales)."""
+        if not regs:
+            return []
+        reg_ids = [r.id_registro for r in regs]
+        fac_ids = list({r.id_factura for r in regs if r.id_factura})
+
+        detalles_por_fac: Dict[int, List[Dict[str, Any]]] = {}
+        if fac_ids:
+            dets = (
+                scoped_query(db, DetalleFactura)
+                .filter(DetalleFactura.id_factura.in_(fac_ids))
+                .order_by(DetalleFactura.id_detalle.asc())
+                .all()
+            )
+            for d in dets:
+                detalles_por_fac.setdefault(d.id_factura, []).append(d.to_dict())
+
+        notas_por_reg: Dict[int, NotaDeVenta] = {}
+        notas = (
+            scoped_query(db, NotaDeVenta)
+            .filter(NotaDeVenta.id_registro.in_(reg_ids))
+            .order_by(NotaDeVenta.id_nota_venta.desc())
+            .all()
+        )
+        for n in notas:
+            if n.id_registro not in notas_por_reg:
+                notas_por_reg[n.id_registro] = n
+
+        pagos_por_reg: Dict[int, List[Dict[str, Any]]] = {}
+        pagos = (
+            scoped_query(db, PagoOrden)
+            .filter(PagoOrden.id_registro.in_(reg_ids))
+            .order_by(PagoOrden.id_pago.asc())
+            .all()
+        )
+        for p in pagos:
+            pagos_por_reg.setdefault(p.id_registro, []).append(
+                {"id_pago": p.id_pago, "monto": float(p.monto), "metodo": p.metodo, "fecha": p.fecha.isoformat()}
+            )
+
+        out: List[Dict[str, Any]] = []
+        for reg in regs:
+            vehiculo = reg.vehiculo
+            cliente = vehiculo.usuario if vehiculo else None
+            encargado = reg.encargado
+            tipo_obj = reg.tipo
+            costo_final = float(reg.costo_total or 0.0)
+            detalles_dto: List[Dict[str, Any]] = []
+
+            if reg.id_factura:
+                if reg.factura and reg.factura.costo_total is not None and reg.factura.costo_total > 0:
+                    costo_final = float(reg.factura.costo_total)
+                detalles_dto = detalles_por_fac.get(reg.id_factura, [])
+
+            nota = notas_por_reg.get(reg.id_registro)
+            if nota:
+                costo_final = float(nota.total)
+                if not reg.id_factura:
+                    detalles_dto = [
+                        {
+                            "idDetalleFactura": item.id_item,
+                            "id_producto": item.id_producto,
+                            "idProducto": item.id_producto,
+                            "descripcion": item.descripcion,
+                            "cantidad": item.cantidad,
+                            "precioUnitario": item.precio_unitario,
+                            "subtotal": item.subtotal,
+                        }
+                        for item in (nota.items or [])
+                    ]
+
+            out.append({
+                "pagos": pagos_por_reg.get(reg.id_registro, []),
+                "id_registro": reg.id_registro,
+                "id_vehiculo": reg.id_vehiculo,
+                "id_cliente": cliente.id_usuario if cliente else 0,
+                "nombre_cliente": cliente.nombre_completo if cliente else "Cliente General",
+                "cliente_cedula": cliente.cedula if cliente else None,
+                "cliente_telefono": cliente.telefono if cliente else None,
+                "cliente_correo": cliente.correo if cliente else None,
+                "cliente_direccion": cliente.direccion if cliente else None,
+                "id_encargado": encargado.id_usuario if encargado else (reg.id_encargado or 0),
+                "nombre_encargado": encargado.nombre_completo if encargado else "Por asignar",
+                "marca_vehiculo": vehiculo.marca if vehiculo else "",
+                "modelo_vehiculo": vehiculo.modelo if vehiculo else "",
+                "placa": vehiculo.placa if vehiculo else "",
+                "ruta_imagen_vehiculo": vehiculo.ruta_imagen_vehiculo if vehiculo else None,
+                "fecha": reg.fecha.isoformat() if reg.fecha else date.today().isoformat(),
+                "fecha_entrega_estimada": (
+                    reg.fecha_entrega_estimada.isoformat() if reg.fecha_entrega_estimada else None
+                ),
+                "horas_estimadas": round(float(reg.horas_estimadas), 2) if reg.horas_estimadas is not None else None,
+                "fecha_completado": reg.fecha_completado.isoformat() if reg.fecha_completado else None,
+                "fecha_entregado": reg.fecha_entregado.isoformat() if reg.fecha_entregado else None,
+                "fecha_facturado": reg.fecha_facturado.isoformat() if reg.fecha_facturado else None,
+                "descripcion": reg.descripcion or "",
+                "observaciones": reg.observaciones or "",
+                "id_tipo": reg.id_tipo,
+                "tipo_servicio": tipo_obj.nombre if tipo_obj else "Servicio General",
+                "kilometraje": (
+                    reg.kilometraje
+                    if reg.kilometraje is not None
+                    else (vehiculo.kilometraje if vehiculo and vehiculo.kilometraje is not None else 0)
+                ),
+                "costo_total": round(costo_final, 2),
+                "id_factura": reg.id_factura,
+                "detalles": detalles_dto,
+                "estado": reg.estado if reg.estado is not None else 0,
+                "estado_pago": reg.estado_pago,
+                "monto_pagado": round(float(reg.monto_pagado or 0), 2),
+                "saldo_pendiente": round(max(0, costo_final - float(reg.monto_pagado or 0)), 2),
+                "revision_estado": reg.revision_estado,
+                "estado_legacy": reg.estado_legacy,
+                "flujo_integrado": reg.flujo_integrado,
+            })
+        return out
+
+    @staticmethod
+    def listar_todos_dto(
+        db: Session,
+        *,
+        estado: Optional[int] = None,
+        fecha_inicio: Optional[str] = None,
+        fecha_fin: Optional[str] = None,
+        offset: int = 0,
+        limit: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        query = scoped_query(db, Registro)
+        if estado is not None:
+            query = query.filter(Registro.estado == estado)
+        if fecha_inicio:
+            query = query.filter(Registro.fecha >= RegistroService._parse_date(fecha_inicio))
+        if fecha_fin:
+            query = query.filter(Registro.fecha <= RegistroService._parse_date(fecha_fin))
+        query = query.order_by(Registro.id_registro.desc())
+        if offset and offset > 0:
+            query = query.offset(offset)
+        if limit is not None and limit > 0:
+            query = query.limit(limit)
+        regs = query.all()
+        return RegistroService.construir_listados_batch(db, regs)
+
+    @staticmethod
+    def contar_todos(
+        db: Session,
+        *,
+        estado: Optional[int] = None,
+        fecha_inicio: Optional[str] = None,
+        fecha_fin: Optional[str] = None,
+    ) -> int:
+        query = scoped_query(db, Registro)
+        if estado is not None:
+            query = query.filter(Registro.estado == estado)
+        if fecha_inicio:
+            query = query.filter(Registro.fecha >= RegistroService._parse_date(fecha_inicio))
+        if fecha_fin:
+            query = query.filter(Registro.fecha <= RegistroService._parse_date(fecha_fin))
+        return int(query.count())
 
     @staticmethod
     def obtener_por_id_dto(db: Session, id_registro: int) -> Dict[str, Any]:
@@ -253,17 +429,27 @@ class RegistroService:
             .order_by(Registro.id_registro.desc())
             .all()
         )
-        return [RegistroService.construir_listado_dto(db, r) for r in regs]
+        return RegistroService.construir_listados_batch(db, regs)
 
     @staticmethod
     def listar_por_encargado(db: Session, id_encargado: int) -> List[Dict[str, Any]]:
+        from app.modules.taller.models import OrdenMecanico
+        ids_equipo = [
+            row[0]
+            for row in db.query(OrdenMecanico.id_registro)
+            .filter(OrdenMecanico.id_mecanico == id_encargado, OrdenMecanico.activo == True)  # noqa: E712
+            .all()
+        ]
+        cond = Registro.id_encargado == id_encargado
+        if ids_equipo:
+            cond = cond | Registro.id_registro.in_(ids_equipo)
         regs = (
             scoped_query(db, Registro)
-            .filter(Registro.id_encargado == id_encargado)
+            .filter(cond)
             .order_by(Registro.id_registro.desc())
             .all()
         )
-        return [RegistroService.construir_listado_dto(db, r) for r in regs]
+        return RegistroService.construir_listados_batch(db, regs)
 
     @staticmethod
     def buscar_por_placa(db: Session, placa: str) -> List[Dict[str, Any]]:
@@ -275,7 +461,7 @@ class RegistroService:
             .order_by(Registro.id_registro.desc())
             .all()
         )
-        return [RegistroService.construir_listado_dto(db, r) for r in regs]
+        return RegistroService.construir_listados_batch(db, regs)
 
     @staticmethod
     def buscar_por_nombre_cliente(db: Session, nombre: str) -> List[Dict[str, Any]]:
@@ -288,7 +474,7 @@ class RegistroService:
             .order_by(Registro.id_registro.desc())
             .all()
         )
-        return [RegistroService.construir_listado_dto(db, r) for r in regs]
+        return RegistroService.construir_listados_batch(db, regs)
 
     @staticmethod
     def asociar_factura(db: Session, id_registro: int, id_factura: int) -> Dict[str, Any]:
@@ -349,7 +535,35 @@ class RegistroService:
                 raise BusinessValidationError("Registre la entrega con la firma y datos de quien recibe")
             if nuevo_estado == 1: validar_etapa(db, reg, "diagnostico")
             if nuevo_estado == 2: validar_etapa(db, reg, "cobro")
+        elif nuevo_estado == EstadoOrden.FINALIZADA:
+            from app.modules.taller.models import TrabajoSolicitado
+            pendiente_trabajo = (
+                db.query(TrabajoSolicitado)
+                .filter(
+                    TrabajoSolicitado.id_registro == reg.id_registro,
+                    TrabajoSolicitado.estado.in_(["PENDIENTE", "EN_PROCESO"]),
+                )
+                .first()
+            )
+            if pendiente_trabajo:
+                raise BusinessValidationError(
+                    f"Hay trabajos pendientes o en proceso ('{pendiente_trabajo.titulo}'); complételos o cancélelos antes de finalizar"
+                )
+        estado_anterior = reg.estado
         aplicar_estado(reg, nuevo_estado)
+        if estado_anterior != reg.estado:
+            from app.modules.sistema.auditoria import registrar_auditoria
+            from app.modules.taller.extensiones import notificar_cambio_estado_cliente
+            actor = db.info.get("actor")
+            registrar_auditoria(
+                db,
+                actor.id_usuario if actor else None,
+                "ORDEN_ESTADO_CAMBIADO",
+                "Registro",
+                reg.id_registro,
+                f"Orden #{reg.id_registro} cambió de estado {estado_anterior} -> {reg.estado}",
+            )
+            notificar_cambio_estado_cliente(db, reg, estado_anterior, reg.estado)
 
         db.commit()
         db.refresh(reg)
@@ -379,12 +593,158 @@ class RegistroService:
         return dto
 
     @staticmethod
+    def reemplazar_detalles_factura(db: Session, id_registro: int, payload: Any, actor_id: Optional[int] = None) -> Dict[str, Any]:
+        """P0-04: Actualiza los ítems de factura de una orden sin pagos registrados, sincronizando stock y totales en servidor."""
+        from decimal import Decimal, ROUND_HALF_UP
+        from app.modules.inventario.models import Producto, ReservaRepuesto
+        from app.modules.inventario.movimientos import asegurar_consumo, bloquear_producto, consumo_neto, devoluciones_orden, mover
+
+        reg = scoped_query(db, Registro).filter(Registro.id_registro == id_registro).first()
+        if not reg:
+            raise EntityNotFoundError("Registro", id_registro)
+        if reg.estado == EstadoOrden.ENTREGADA:
+            raise BusinessValidationError("La orden ya fue entregada; no se pueden modificar sus detalles")
+        if float(reg.monto_pagado or 0.0) > 0:
+            raise BusinessValidationError("La orden tiene pagos registrados; no se pueden modificar sus detalles")
+
+        veh = reg.vehiculo or db.query(Vehiculo).filter(Vehiculo.id_vehiculo == reg.id_vehiculo).first()
+        cliente = veh.usuario if veh else None
+        if not reg.id_factura:
+            fac = Factura(
+                fecha_emision=datetime.now(),
+                id_usuario=cliente.id_usuario if cliente else None,
+                costo_total=0.0,
+                cliente_nombre=cliente.nombre_completo if cliente else "Cliente Taller",
+                cliente_cedula=cliente.cedula if cliente else None,
+                cliente_telefono=cliente.telefono if cliente else None,
+                cliente_correo=cliente.correo if cliente else None,
+                cliente_direccion=cliente.direccion if cliente else None,
+                cliente_tipo="SISTEMA" if cliente else "EXTERNO",
+                origen_venta="TALLER",
+            )
+            db.add(fac)
+            db.flush()
+            reg.id_factura = fac.id_factura
+        else:
+            fac = db.query(Factura).filter(Factura.id_factura == reg.id_factura).first()
+            if not fac:
+                raise EntityNotFoundError("Factura", reg.id_factura)
+
+        productos_previos = {
+            d.id_producto
+            for d in db.query(DetalleFactura).filter(DetalleFactura.id_factura == fac.id_factura).all()
+            if d.id_producto
+        }
+        db.query(DetalleFactura).filter(DetalleFactura.id_factura == fac.id_factura).delete()
+        db.flush()
+
+        nuevos_productos: Dict[int, int] = {}
+        total_fac = Decimal("0.00")
+        for item in (payload.detalles or []):
+            desc = (item.descripcion or "").strip()
+            if not desc:
+                raise BusinessValidationError("Cada ítem debe tener una descripción")
+            es_desc = desc.startswith("[DESC")
+            cant = int(item.cantidad)
+            pu = Decimal(str(item.precio_unitario))
+            if not es_desc and pu < 0:
+                raise BusinessValidationError("El precio unitario no puede ser negativo salvo en descuentos")
+            if item.id_producto:
+                prod = db.query(Producto).filter(Producto.id_producto == item.id_producto).first()
+                if not prod:
+                    raise EntityNotFoundError("Producto", item.id_producto)
+                nuevos_productos[item.id_producto] = nuevos_productos.get(item.id_producto, 0) + cant
+            sub = (Decimal(cant) * pu).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            total_fac += sub
+            db.add(
+                DetalleFactura(
+                    id_factura=fac.id_factura,
+                    id_producto=item.id_producto,
+                    descripcion=desc,
+                    cantidad=cant,
+                    precio_unitario=float(pu.quantize(Decimal("0.01"))),
+                    subtotal=float(sub),
+                )
+            )
+        db.flush()
+
+        # Sincronizar inventario en orden determinístico por id_producto
+        todos_ids = sorted(productos_previos | set(nuevos_productos.keys()))
+        for pid in todos_ids:
+            req_cant = nuevos_productos.get(pid, 0)
+            retirado = int(
+                db.query(func.coalesce(func.sum(ReservaRepuesto.cantidad), 0))
+                .filter(
+                    ReservaRepuesto.id_registro == reg.id_registro,
+                    ReservaRepuesto.id_producto == pid,
+                    ReservaRepuesto.estado == "RETIRADO",
+                )
+                .scalar()
+                or 0
+            )
+            retirado_vigente = max(0, retirado - devoluciones_orden(db, reg.id_registro, pid))
+            objetivo = max(req_cant, retirado_vigente)
+            actual = consumo_neto(db, reg.id_registro, pid)
+            if objetivo > actual:
+                asegurar_consumo(db, reg.id_registro, pid, objetivo, "DETALLE_FACTURA", actor_id)
+            elif objetivo < actual:
+                mover(
+                    db,
+                    bloquear_producto(db, pid),
+                    actual - objetivo,
+                    "ANULACION_DETALLE_ORDEN",
+                    actor_id,
+                    orden=reg.id_registro,
+                    motivo=f"Ajuste de detalles en orden #{reg.id_registro}",
+                )
+
+        fac.costo_total = float(max(Decimal("0.00"), total_fac))
+        reg.costo_total = fac.costo_total
+        if payload.observaciones is not None:
+            reg.observaciones = payload.observaciones
+        db.commit()
+        db.refresh(reg)
+        return RegistroService.construir_listado_dto(db, reg)
+
+    @staticmethod
     def eliminar(db: Session, id_registro: int) -> None:
+        from app.modules.inventario.models import MovimientoKardex
+        from app.modules.inventario.movimientos import liberar_reservas_orden
+        from app.modules.sistema.auditoria import registrar_auditoria
+
         reg = scoped_query(db, Registro).filter(Registro.id_registro == id_registro).first()
         if not reg:
             raise EntityNotFoundError("Registro", id_registro)
         if float(reg.monto_pagado or 0) > 0:
             raise BusinessValidationError("No se puede eliminar una orden con pagos registrados")
+        if reg.estado == EstadoOrden.ENTREGADA:
+            raise BusinessValidationError("No se puede eliminar una orden ya entregada")
+        tiene_kardex = (
+            db.query(MovimientoKardex.id_movimiento)
+            .filter(MovimientoKardex.id_registro == id_registro)
+            .first()
+        )
+        if tiene_kardex:
+            raise BusinessValidationError(
+                "No se puede eliminar una orden con movimientos de inventario registrados en Kardex"
+            )
+        actor = db.info.get("actor")
+        actor_id = actor.id_usuario if actor else None
+        # P0-05: Liberar reservas activas antes de eliminar la orden para no congelar stock_reservado
+        liberar_reservas_orden(
+            db,
+            reg.id_registro,
+            motivo=f"Eliminación de orden #{reg.id_registro}",
+            actor_id=actor_id,
+        )
+        registrar_auditoria(
+            db,
+            actor_id,
+            "ORDEN_ELIMINADA",
+            "Registro",
+            reg.id_registro,
+            f"Orden #{reg.id_registro} eliminada (reservas activas liberadas)",
+        )
         db.delete(reg)
         db.commit()
 
@@ -403,9 +763,11 @@ class RegistroService:
                 payload.fecha_entrega_estimada, fecha_ingreso
             )
         if payload.horas_estimadas is not None:
-            if float(payload.horas_estimadas) < 0:
-                raise BusinessValidationError("Las horas estimadas no pueden ser negativas")
+            if float(payload.horas_estimadas) <= 0:
+                raise BusinessValidationError("Las horas estimadas deben ser mayores a cero")
             reg.horas_estimadas = round(float(payload.horas_estimadas), 2)
+        if getattr(payload, "motivo", None):
+            reg.motivo_ajuste_estimacion = payload.motivo.strip()
 
         from app.modules.sistema.auditoria import registrar_auditoria
         registrar_auditoria(
@@ -416,7 +778,8 @@ class RegistroService:
             reg.id_registro,
             f"Estimación actualizada para orden #{reg.id_registro}: "
             f"entrega={reg.fecha_entrega_estimada.isoformat() if reg.fecha_entrega_estimada else 'N/A'}, "
-            f"horas={reg.horas_estimadas}",
+            f"horas={reg.horas_estimadas}"
+            + (f", motivo={reg.motivo_ajuste_estimacion}" if reg.motivo_ajuste_estimacion else ""),
         )
         db.commit()
         db.refresh(reg)
@@ -704,7 +1067,10 @@ class DiagnosticoService:
         if nuevo.id_registro:
             reg = scoped_query(db, Registro).filter(Registro.id_registro == nuevo.id_registro).first()
             if reg and reg.estado == EstadoOrden.PENDIENTE:
+                from app.modules.taller.extensiones import notificar_cambio_estado_cliente
+                prev_estado = reg.estado
                 aplicar_estado(reg, EstadoOrden.EN_PROCESO)
+                notificar_cambio_estado_cliente(db, reg, prev_estado, reg.estado)
 
         db.commit()
         db.refresh(nuevo)
@@ -780,6 +1146,9 @@ class RecepcionService:
             db.flush()
             AlertaMantenimientoService.verificar_y_enviar_alertas(db, vehiculo)
 
+        actor = db.info.get("actor")
+        encargado_id = payload.id_encargado or (actor.id_usuario if actor else None)
+
         id_reg = payload.id_registro
         if id_reg:
             orden = scoped_query(db, Registro).filter_by(id_registro=id_reg).first()
@@ -797,7 +1166,7 @@ class RecepcionService:
                 observaciones=payload.danos_previos or payload.observaciones,
                 costo_total=0.0,
                 id_vehiculo=payload.id_vehiculo,
-                id_encargado=payload.id_encargado,
+                id_encargado=encargado_id,
                 kilometraje=km_ingreso,
                 estado=EstadoOrden.PENDIENTE,
                 flujo_integrado=True,
@@ -805,16 +1174,49 @@ class RecepcionService:
             db.add(nueva_orden)
             db.flush()
             id_reg = nueva_orden.id_registro
+            if encargado_id:
+                from app.modules.taller.models import OrdenMecanico
+                db.add(
+                    OrdenMecanico(
+                        id_registro=id_reg,
+                        id_mecanico=encargado_id,
+                        rol_orden="PRINCIPAL",
+                        activo=True,
+                        asignado_por=actor.id_usuario if actor else None,
+                        fecha_asignacion=datetime.now(),
+                    )
+                )
+
+        sin_danos = bool(getattr(payload, "sin_danos_previos", False))
+        danos_txt = (payload.danos_previos or "").strip()
+        obs_txt = (payload.observaciones or "").strip()
+        luces_txt = (payload.luces_tablero or "").strip()
+        # HU-12: Distinguir "sin daños" (sin_danos_previos=True o texto explícito) de "sin evaluación"
+        # Si se envían explícitamente campos vacíos sin marcar sin_danos_previos y sin evidencias de ingreso, rechazar.
+        campos_vacios_explicitos = (
+            payload.danos_previos is not None
+            and payload.observaciones is not None
+            and not danos_txt
+            and not obs_txt
+            and not luces_txt
+            and not sin_danos
+        )
+        if campos_vacios_explicitos:
+            raise BusinessValidationError(
+                "Registre la evaluación física del vehículo (daños previos, observaciones o marque 'sin daños previos')."
+            )
+        danos_guardar = danos_txt or ("Sin daños previos visibles" if sin_danos else payload.danos_previos)
 
         nueva_rec = RecepcionVehiculo(
             id_vehiculo=payload.id_vehiculo,
-            id_encargado=payload.id_encargado,
+            id_encargado=encargado_id,
             id_registro=id_reg,
             fecha_ingreso=datetime.now(),
             kilometraje=km_ingreso,
             nivel_combustible=payload.nivel_combustible or "1/2",
             luces_tablero=payload.luces_tablero,
-            danos_previos=payload.danos_previos,
+            danos_previos=danos_guardar,
+            sin_danos_previos=sin_danos,
             foto_frente=payload.foto_frente,
             foto_posterior=payload.foto_posterior,
             foto_lateral_izq=payload.foto_lateral_izq,
@@ -1103,12 +1505,24 @@ class PresupuestoService:
                 p.total_aprobado = 0.0
 
             if reg:
+                from app.modules.inventario.movimientos import liberar_reservas_orden
+                from app.modules.taller.extensiones import notificar_cambio_estado_cliente
+                actor = db.info.get("actor")
+                # P0-05: Al rechazar presupuesto liberar automáticamente reservas activas de la orden
+                liberar_reservas_orden(
+                    db,
+                    reg.id_registro,
+                    motivo=f"Presupuesto #{p.numero_presupuesto} rechazado por cliente",
+                    actor_id=actor.id_usuario if actor else None,
+                )
                 reg.costo_total = p.total_aprobado
                 # El rechazo pertenece al presupuesto; no implica entregar el vehículo.
                 # La decisión RECHAZADO permanece en el presupuesto.
                 reg.observaciones = ((reg.observaciones or "") + " | Presupuesto rechazado").strip(" |")
                 if reg.flujo_integrado:
+                    prev_estado = reg.estado
                     aplicar_estado(reg, EstadoOrden.FINALIZADA)
+                    notificar_cambio_estado_cliente(db, reg, prev_estado, reg.estado)
 
         db.commit()
         db.refresh(p)
@@ -1135,25 +1549,90 @@ class ReparacionService:
         validar_etapa(db, reg, "reparacion")
         # Si no se pasó mecánico, hereda el encargado de la orden
         id_mec = payload.id_mecanico or reg.id_encargado
+        desc_limpia = (payload.descripcion_trabajo or "").strip()
+        if not desc_limpia:
+            raise BusinessValidationError("La descripción del trabajo en bitácora es obligatoria")
 
         bitacora = BitacoraReparacion(
             id_registro=payload.id_registro,
             id_mecanico=id_mec,
             horas_trabajadas=float(payload.horas_trabajadas or 0.0),
-            descripcion_trabajo=payload.descripcion_trabajo.strip(),
+            descripcion_trabajo=desc_limpia,
             fotos_evidencia=payload.fotos_evidencia,
             repuestos_instalados=payload.repuestos_instalados,
             fecha=datetime.now(),
         )
         db.add(bitacora)
+        db.flush()
 
-        # Si estaba en recepción (1), pasa a en reparación (2)
+        # Si estaba en recepción (0), pasa a en proceso (1)
         if reg.estado == EstadoOrden.PENDIENTE:
+            from app.modules.taller.extensiones import notificar_cambio_estado_cliente
+            prev_estado = reg.estado
             aplicar_estado(reg, EstadoOrden.EN_PROCESO)
+            notificar_cambio_estado_cliente(db, reg, prev_estado, reg.estado)
+
+        from app.modules.taller.flujo import registrar_cambio_relevante_trabajo
+        from app.modules.sistema.auditoria import registrar_auditoria
+        actor = db.info.get("actor")
+        actor_id = actor.id_usuario if actor else id_mec
+        registrar_cambio_relevante_trabajo(
+            db, reg, actor_id, f"Nueva bitácora #{bitacora.id_bitacora} registrada"
+        )
+        registrar_auditoria(
+            db, actor_id, "BITACORA_CREADA", "BitacoraReparacion", bitacora.id_bitacora,
+            f"Orden #{reg.id_registro}: nueva bitácora ({bitacora.horas_trabajadas}h)",
+        )
 
         db.commit()
         db.refresh(bitacora)
         return bitacora.to_dict()
+
+    @staticmethod
+    def actualizar_bitacora(db: Session, id_bitacora: int, payload: Any, actor_id: int, es_admin: bool = False) -> Dict[str, Any]:
+        bit = scoped_query(db, BitacoraReparacion).filter(BitacoraReparacion.id_bitacora == id_bitacora).first()
+        if not bit:
+            raise EntityNotFoundError("Bitácora de reparación", id_bitacora)
+        reg = bit.registro or db.query(Registro).filter(Registro.id_registro == bit.id_registro).first()
+        if reg and reg.estado == EstadoOrden.ENTREGADA:
+            raise BusinessValidationError("No se puede editar la bitácora de una orden entregada")
+        if not es_admin and bit.id_mecanico != actor_id:
+            from app.core.exceptions import PermissionDeniedError
+            raise PermissionDeniedError("Solo puede editar sus propias entradas de bitácora")
+        cambio_relevante = False
+        if payload.descripcion_trabajo is not None:
+            desc = payload.descripcion_trabajo.strip()
+            if not desc:
+                raise BusinessValidationError("La descripción del trabajo no puede estar vacía")
+            if desc != bit.descripcion_trabajo:
+                cambio_relevante = True
+            bit.descripcion_trabajo = desc
+        if payload.horas_trabajadas is not None:
+            nuevas_horas = round(float(payload.horas_trabajadas), 2)
+            if nuevas_horas != float(bit.horas_trabajadas or 0.0):
+                cambio_relevante = True
+            bit.horas_trabajadas = nuevas_horas
+        if payload.fotos_evidencia is not None:
+            if payload.fotos_evidencia != bit.fotos_evidencia:
+                cambio_relevante = True
+            bit.fotos_evidencia = payload.fotos_evidencia
+        if payload.repuestos_instalados is not None:
+            if payload.repuestos_instalados != bit.repuestos_instalados:
+                cambio_relevante = True
+            bit.repuestos_instalados = payload.repuestos_instalados
+        if cambio_relevante and reg:
+            from app.modules.taller.flujo import registrar_cambio_relevante_trabajo
+            registrar_cambio_relevante_trabajo(
+                db, reg, actor_id, f"Bitácora #{bit.id_bitacora} editada"
+            )
+        from app.modules.sistema.auditoria import registrar_auditoria
+        registrar_auditoria(
+            db, actor_id, "BITACORA_ACTUALIZADA", "BitacoraReparacion", bit.id_bitacora,
+            f"Orden #{bit.id_registro}: bitácora #{bit.id_bitacora} modificada por usuario #{actor_id}",
+        )
+        db.commit()
+        db.refresh(bit)
+        return bit.to_dict()
 
     @staticmethod
     def listar_bitacoras_por_registro(db: Session, id_registro: int) -> List[Dict[str, Any]]:
@@ -1191,6 +1670,18 @@ class ReparacionService:
             fecha_deteccion=datetime.now(),
         )
         db.add(dano)
+        db.flush()
+        from app.modules.taller.flujo import registrar_cambio_relevante_trabajo
+        from app.modules.sistema.auditoria import registrar_auditoria
+        actor = db.info.get("actor")
+        actor_id = actor.id_usuario if actor else id_mec
+        registrar_cambio_relevante_trabajo(
+            db, reg, actor_id, f"Daño adicional #{dano.id_dano} reportado"
+        )
+        registrar_auditoria(
+            db, actor_id, "DANO_ADICIONAL_REPORTADO", "DanoAdicional", dano.id_dano,
+            f"Orden #{reg.id_registro}: daño adicional reportado ('{dano.descripcion}')",
+        )
         db.commit()
         db.refresh(dano)
         return dano.to_dict()
@@ -1213,6 +1704,19 @@ class ReparacionService:
         reg = scoped_query(db, Registro).filter(Registro.id_registro == dano.id_registro).first()
         if reg and aprobado and dano.costo_estimado > 0:
             reg.costo_total = round(float(reg.costo_total or 0.0) + dano.costo_estimado, 2)
+
+        from app.modules.sistema.auditoria import registrar_auditoria
+        actor = db.info.get("actor")
+        actor_id = actor.id_usuario if actor else None
+        if reg and aprobado:
+            from app.modules.taller.flujo import registrar_cambio_relevante_trabajo
+            registrar_cambio_relevante_trabajo(
+                db, reg, actor_id, f"Daño adicional #{dano.id_dano} aprobado por cliente"
+            )
+        registrar_auditoria(
+            db, actor_id, "DANO_ADICIONAL_RESPONDIDO", "DanoAdicional", dano.id_dano,
+            f"Orden #{dano.id_registro}: daño adicional #{dano.id_dano} {dano.estado}",
+        )
 
         db.commit()
         db.refresh(dano)
@@ -1256,10 +1760,15 @@ class ReparacionService:
         paso = bool(payload.paso_inspeccion)
         accion = "APROBADO_LISTO" if paso else "DEVUELTO_A_MECANICO"
 
+        ahora = datetime.now()
+        if getattr(reg, "ultimo_cambio_trabajo", None) and ahora <= reg.ultimo_cambio_trabajo:
+            from datetime import timedelta
+            ahora = reg.ultimo_cambio_trabajo + timedelta(microseconds=1)
+
         control = ControlCalidad(
             id_registro=payload.id_registro,
             id_revisor=payload.id_revisor or reg.id_encargado,
-            fecha=datetime.now(),
+            fecha=ahora,
             paso_inspeccion=paso,
             escaner_utilizado=payload.escaner_utilizado,
             codigos_dtc_detectados=payload.codigos_dtc_detectados or "Sin códigos de falla",
@@ -1269,7 +1778,7 @@ class ReparacionService:
         )
         db.add(control)
 
-        ahora = datetime.now()
+        prev_estado = reg.estado
         if paso:
             # Proceso 9: Trabajo finalizado, listo para entrega.
             aplicar_estado(reg, EstadoOrden.FINALIZADA)
@@ -1285,6 +1794,8 @@ class ReparacionService:
             else:
                 reg.observaciones = f"[Control Calidad - Reproceso sin costo]: {motivo}"
             mensaje = f"Control de calidad no superado. Vehículo devuelto al mecánico responsable para corrección sin costo extra: {motivo}"
+        from app.modules.taller.extensiones import notificar_cambio_estado_cliente
+        notificar_cambio_estado_cliente(db, reg, prev_estado, reg.estado)
 
         db.commit()
         db.refresh(control)
@@ -1350,7 +1861,10 @@ class EntregaService:
         ahora = datetime.now()
         if reg.estado == EstadoOrden.ENTREGADA:
             raise BusinessValidationError("El vehículo ya fue entregado")
+        prev_estado = reg.estado
         aplicar_estado(reg, EstadoOrden.ENTREGADA)
+        from app.modules.taller.extensiones import notificar_cambio_estado_cliente
+        notificar_cambio_estado_cliente(db, reg, prev_estado, reg.estado)
 
         entrega = EntregaVehiculo(
             id_registro=reg.id_registro,

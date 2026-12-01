@@ -10,7 +10,18 @@ def scoped_query(db, model):
     tables = Base.metadata.tables
     orders, vehicles = tables["registros"], tables["vehiculos"]
     mechanic = "MECANICO" in actor.roles
-    condition = orders.c.id_encargado == actor.id_usuario if mechanic else orders.c.id_vehiculo.in_(select(vehicles.c.id_vehiculo).where(vehicles.c.id_usuario == actor.id_usuario))
+    if mechanic:
+        orden_mecs = tables.get("orden_mecanicos")
+        if orden_mecs is not None:
+            assigned_multi = select(orden_mecs.c.id_registro).where(
+                orden_mecs.c.id_mecanico == actor.id_usuario,
+                orden_mecs.c.activo == True,  # noqa: E712
+            )
+            condition = or_(orders.c.id_encargado == actor.id_usuario, orders.c.id_registro.in_(assigned_multi))
+        else:
+            condition = orders.c.id_encargado == actor.id_usuario
+    else:
+        condition = orders.c.id_vehiculo.in_(select(vehicles.c.id_vehiculo).where(vehicles.c.id_usuario == actor.id_usuario))
     order_ids = select(orders.c.id_registro).where(condition)
     work_vehicles = select(orders.c.id_vehiculo).where(condition)
     vehicle_ids = work_vehicles if mechanic else select(vehicles.c.id_vehiculo).where(vehicles.c.id_usuario == actor.id_usuario)

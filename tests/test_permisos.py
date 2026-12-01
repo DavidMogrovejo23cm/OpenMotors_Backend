@@ -115,7 +115,7 @@ def test_cliente_solo_responde_su_presupuesto_disponible(api):
 
 def test_autorizacion_adicional_y_revocacion_con_el_mismo_token(api):
     client, headers, engine = api
-    payload = {"codigo_barras": "123456789", "cantidad": 2, "id_registro": 1, "id_usuario": 3}
+    payload = {"codigo_barras": "123456789", "cantidad": 2, "id_registro": 1, "id_usuario": 3, "motivo": "Instalación autorizada"}
     assert client.post("/api/kardex/salida", json=payload, headers=headers[2]).status_code == 403
     grant = client.put("/api/usuarios/2/permisos", json={"permisos": ["inventario_consumos"]}, headers=headers[1])
     assert grant.status_code == 200

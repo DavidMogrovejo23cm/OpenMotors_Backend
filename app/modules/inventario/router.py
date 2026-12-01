@@ -1,19 +1,22 @@
 from typing import List, Optional
 from fastapi import APIRouter, Depends, UploadFile, File, Form, Response, Query, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from sqlalchemy.orm import Session
 
+from app.core.authorization import CurrentUser, require_roles
 from app.core.database import get_db
 from app.core.exceptions import EntityNotFoundError
 from app.modules.inventario.schemas import (
     CategoriaCreate,
     ProductoCreate,
     ProductoUpdate,
+    ProductoEstadoUpdate,
     VentaDirectaRequest,
     ComprobanteVentaRequest,
     ContactoProveedorRequest,
     EscaneoEntradaRequest,
     EscaneoSalidaRequest,
+    AjusteInventarioRequest,
     ReservaRepuestoCreate,
     ReservaPresupuestoRequest,
     AsignarMecanicoRequest,
@@ -80,8 +83,11 @@ def eliminar_categoria(id_categoria: int, db: Session = Depends(get_db)):
 
 @productos_router.get("")
 @productos_router.get("/", include_in_schema=False)
-def listar_productos(db: Session = Depends(get_db)):
-    prods = ProductoService.listar_todos(db)
+def listar_productos(
+    incluir_inactivos: bool = Query(default=True),
+    db: Session = Depends(get_db),
+):
+    prods = ProductoService.listar_todos(db, incluir_inactivos=incluir_inactivos)
     return [p.to_dict() for p in prods]
 
 
@@ -107,6 +113,18 @@ def actualizar_producto(id_producto: int, payload: ProductoUpdate, db: Session =
     return prod.to_dict()
 
 
+@productos_router.patch("/{id_producto}/estado")
+def cambiar_estado_producto(
+    id_producto: int,
+    payload: ProductoEstadoUpdate,
+    db: Session = Depends(get_db),
+):
+    """HU-27: Desactiva o reactiva un producto sin borrar su historial."""
+    actor = db.info.get("actor")
+    prod = ProductoService.cambiar_estado(db, id_producto, payload.activo, actor.id_usuario if actor else 0)
+    return prod.to_dict()
+
+
 @productos_router.delete("/{id_producto}", status_code=status.HTTP_204_NO_CONTENT)
 def eliminar_producto(id_producto: int, db: Session = Depends(get_db)):
     ProductoService.eliminar(db, id_producto)
@@ -121,12 +139,14 @@ def eliminar_varios_productos(ids: List[int], db: Session = Depends(get_db)):
 
 @productos_router.post("/upload")
 def subir_imagen_producto(
-    archivo: UploadFile = File(...),
+    archivo: Optional[UploadFile] = File(default=None),
+    file: Optional[UploadFile] = File(default=None),
     codigoPersonal: str = Form("prod"),
 ):
-    if not archivo or not archivo.filename:
+    up = archivo or file
+    if not up or not up.filename:
         return JSONResponse(status_code=400, content={"error": "El archivo está vacío"})
-    url = storage_service.upload_file(archivo, "productos", f"prod_{codigoPersonal}")
+    url = storage_service.upload_file(up, "productos", f"prod_{codigoPersonal}")
     return {"url": url}
 
 
@@ -136,9 +156,8 @@ def registrar_venta_directa(payload: VentaDirectaRequest, db: Session = Depends(
 
 
 @productos_router.post("/venta-comprobante")
-def enviar_comprobante_venta(payload: ComprobanteVentaRequest):
-    ProductoService.enviar_comprobante_venta(payload)
-    return {"mensaje": "Comprobante enviado al correo"}
+def enviar_comprobante_venta(payload: ComprobanteVentaRequest, db: Session = Depends(get_db)):
+    return ProductoService.enviar_comprobante_venta(payload, db=db)
 
 
 # ==========================================
@@ -172,71 +191,147 @@ def eliminar_contacto_proveedor(codigo: str, db: Session = Depends(get_db)):
 
 @kardex_router.get("/escanear/{codigo}")
 def escanear_codigo_repuesto(codigo: str, db: Session = Depends(get_db)):
-    """Consulta inmediata para celular al escanear el código de barras o QR de un repuesto."""
     return KardexService.escanear(db, codigo)
 
 
 @kardex_router.post("/entrada", status_code=status.HTTP_201_CREATED)
 def registrar_entrada_kardex(payload: EscaneoEntradaRequest, db: Session = Depends(get_db)):
-    """
-    Registra el INGRESO de stock escaneando el código de barras con el celular (Procesos Inv-1 a Inv-2).
-    Suma unidades al inventario, actualiza costo y registra el comprobante de proveedor.
-    """
     payload.id_usuario = db.info["actor"].id_usuario
     return KardexService.registrar_entrada(db, payload)
 
 
 @kardex_router.post("/salida")
 def registrar_salida_kardex(payload: EscaneoSalidaRequest, db: Session = Depends(get_db)):
-    """
-    Registra la SALIDA/DESPACHO de repuestos escaneando con el celular (Procesos Inv-3 a Inv-6).
-    Valida stock disponible, resta unidades, vincula con orden de taller y genera alerta si cae al mínimo.
-    """
     payload.id_usuario = db.info["actor"].id_usuario
     return KardexService.registrar_salida(db, payload)
 
 
+@kardex_router.post("/ajuste", status_code=status.HTTP_201_CREATED)
+def registrar_ajuste_kardex(
+    payload: AjusteInventarioRequest,
+    db: Session = Depends(get_db),
+    actor: CurrentUser = Depends(require_roles("ADMIN")),
+):
+    """Ajuste administrativo explícito, autorizado y auditado de inventario (HU-27 / HU-30)."""
+    return KardexService.registrar_ajuste(db, payload, actor.id_usuario)
+
+
 @kardex_router.get("/movimientos")
 def listar_movimientos_kardex(
+    response: Response,
     id_producto: Optional[int] = Query(default=None),
-    tipo_movimiento: Optional[str] = Query(default=None, description="ENTRADA | SALIDA"),
+    tipo_movimiento: Optional[str] = Query(default=None, description="ENTRADA | SALIDA | AJUSTE"),
     id_registro: Optional[int] = Query(default=None, description="Filtrar por orden de taller"),
-    limit: int = Query(default=50, ge=1, le=200),
+    id_usuario: Optional[int] = Query(default=None, description="Filtrar por usuario responsable"),
+    origen: Optional[str] = Query(default=None, description="Filtrar por origen"),
+    codigo: Optional[str] = Query(default=None, description="Filtrar por código de barras o SKU"),
+    fecha_inicio: Optional[str] = Query(default=None, description="AAAA-MM-DD"),
+    fecha_fin: Optional[str] = Query(default=None, description="AAAA-MM-DD"),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=1000),
     db: Session = Depends(get_db),
 ):
-    """Obtiene el historial de movimientos de Kardex para auditoría y control de bodega."""
-    return KardexService.listar_movimientos(
+    items, total = KardexService.listar_movimientos(
         db,
         id_producto=id_producto,
         tipo_movimiento=tipo_movimiento,
         id_registro=id_registro,
+        id_usuario=id_usuario,
+        origen=origen,
+        codigo=codigo,
+        fecha_inicio=fecha_inicio,
+        fecha_fin=fecha_fin,
+        offset=offset,
         limit=limit,
+    )
+    response.headers["X-Total-Count"] = str(total)
+    return items
+
+
+@kardex_router.get("/movimientos/paginado")
+def listar_movimientos_kardex_paginado(
+    id_producto: Optional[int] = Query(default=None),
+    tipo_movimiento: Optional[str] = Query(default=None),
+    id_registro: Optional[int] = Query(default=None),
+    id_usuario: Optional[int] = Query(default=None),
+    origen: Optional[str] = Query(default=None),
+    codigo: Optional[str] = Query(default=None),
+    fecha_inicio: Optional[str] = Query(default=None),
+    fecha_fin: Optional[str] = Query(default=None),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=1000),
+    db: Session = Depends(get_db),
+):
+    items, total = KardexService.listar_movimientos(
+        db,
+        id_producto=id_producto,
+        tipo_movimiento=tipo_movimiento,
+        id_registro=id_registro,
+        id_usuario=id_usuario,
+        origen=origen,
+        codigo=codigo,
+        fecha_inicio=fecha_inicio,
+        fecha_fin=fecha_fin,
+        offset=offset,
+        limit=limit,
+    )
+    return {"total": total, "offset": offset, "limit": limit, "items": items}
+
+
+@kardex_router.get("/exportar")
+def exportar_kardex_csv(
+    id_producto: Optional[int] = Query(default=None),
+    tipo_movimiento: Optional[str] = Query(default=None),
+    id_registro: Optional[int] = Query(default=None),
+    id_usuario: Optional[int] = Query(default=None),
+    origen: Optional[str] = Query(default=None),
+    codigo: Optional[str] = Query(default=None),
+    fecha_inicio: Optional[str] = Query(default=None),
+    fecha_fin: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    contenido = KardexService.exportar_movimientos_csv(
+        db,
+        id_producto=id_producto,
+        tipo_movimiento=tipo_movimiento,
+        id_registro=id_registro,
+        id_usuario=id_usuario,
+        origen=origen,
+        codigo=codigo,
+        fecha_inicio=fecha_inicio,
+        fecha_fin=fecha_fin,
+    )
+    return PlainTextResponse(
+        content=contenido,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="kardex_openmotors.csv"'},
     )
 
 
 @kardex_router.get("/alertas-stock")
 def listar_alertas_stock_minimo(db: Session = Depends(get_db)):
-    """Retorna todos los repuestos que alcanzaron o están por debajo del stock mínimo (Proceso Inv-6)."""
     return KardexService.listar_alertas_stock(db)
 
 
 @kardex_router.post("/subir-factura-proveedor")
-def subir_factura_proveedor_movil(archivo: UploadFile = File(...)):
-    """Permite subir foto o PDF de la factura del proveedor tomada desde el celular."""
-    if not archivo or not archivo.filename:
+def subir_factura_proveedor_movil(
+    archivo: Optional[UploadFile] = File(default=None),
+    file: Optional[UploadFile] = File(default=None),
+):
+    up = archivo or file
+    if not up or not up.filename:
         return JSONResponse(status_code=400, content={"error": "Archivo no proporcionado"})
-    url = storage_service.upload_file(archivo, "compras_proveedores", "factura_prov")
-    return {"url": url, "nombre_archivo": archivo.filename}
+    url = storage_service.upload_file(up, "compras_proveedores", "factura_prov", allow_pdf=True)
+    return {"url": url, "nombre_archivo": up.filename}
 
 
 # ==========================================
-# RESERVAS DE REPUESTOS Y ASIGNACIÓN DE MECÁNICO - PROCESO 6 / INV-4
+# RESERVAS DE REPUESTOS Y ASIGNACIÓN DE MECÁNICO
 # ==========================================
 
 @reservas_router.post("", status_code=status.HTTP_201_CREATED)
 @reservas_router.post("/", status_code=status.HTTP_201_CREATED, include_in_schema=False)
 def reservar_repuesto_individual(payload: ReservaRepuestoCreate, db: Session = Depends(get_db)):
-    """Reserva individual de un repuesto para una orden de trabajo (Proceso 6 / Inv-4)."""
     payload.id_usuario = db.info["actor"].id_usuario
     return ReservaRepuestoService.reservar_item(db, payload)
 
@@ -247,10 +342,6 @@ def reservar_repuestos_de_presupuesto(
     id_usuario: Optional[int] = Query(default=None),
     db: Session = Depends(get_db),
 ):
-    """
-    Reserva en bodega todos los repuestos aprobados en el presupuesto para la orden (Proceso 6).
-    Evita la sobreventa o uso en otros vehículos.
-    """
     id_usuario = db.info["actor"].id_usuario
     return ReservaRepuestoService.reservar_presupuesto_aprobado(db, id_presupuesto, id_usuario)
 
@@ -261,19 +352,18 @@ def asignar_mecanico_a_orden(
     payload: AsignarMecanicoRequest,
     db: Session = Depends(get_db),
 ):
-    """Asigna el mecánico que realizará la reparación de la orden de taller (Proceso 6)."""
     return ReservaRepuestoService.asignar_mecanico(
         db,
         id_registro=id_registro,
         id_mecanico=payload.id_mecanico,
         observaciones=payload.observaciones,
         fecha_entrega_estimada=payload.fecha_entrega_estimada,
+        rol_orden=payload.rol_orden,
     )
 
 
 @reservas_router.get("/registro/{id_registro}")
 def listar_reservas_por_orden(id_registro: int, db: Session = Depends(get_db)):
-    """Lista todos los repuestos reservados para una orden de trabajo."""
     return ReservaRepuestoService.listar_reservas_por_registro(db, id_registro)
 
 
@@ -292,10 +382,6 @@ def liberar_reserva_repuesto(
     payload: Optional[LiberarReservaRequest] = None,
     db: Session = Depends(get_db),
 ):
-    """
-    Libera las unidades reservadas de un repuesto, devolviéndolas al stock disponible (Proceso Inv-5.1).
-    Se usa si la orden se cancela antes del cobro o instalación.
-    """
     motivo = payload.motivo if payload else None
     id_usuario = db.info["actor"].id_usuario
     return ReservaRepuestoService.liberar_reserva(db, id_reserva, motivo=motivo, id_usuario=id_usuario)
@@ -305,13 +391,13 @@ def liberar_reserva_repuesto(
 def retirar_repuesto_para_instalacion(
     id_reserva: int,
     id_usuario: Optional[int] = Query(default=None),
+    id_operacion: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
 ):
-    """
-    El mecánico retira el repuesto para instalarlo en el vehículo (Proceso 7).
-    Resta del stock físico y genera la salida correspondiente en Kardex.
-    """
     id_usuario = db.info["actor"].id_usuario
-    return ReservaRepuestoService.retirar_repuesto_reservado(db, id_reserva, id_usuario=id_usuario)
-
-
+    return ReservaRepuestoService.retirar_repuesto_reservado(
+        db,
+        id_reserva,
+        id_usuario=id_usuario,
+        id_operacion=id_operacion,
+    )
