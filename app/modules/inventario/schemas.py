@@ -1,6 +1,13 @@
 from typing import Optional, List, Any
 from pydantic import BaseModel, ConfigDict, Field, AliasChoices, field_validator
 
+from app.core.validaciones_ec import (
+    validar_cedula_ruc_ecuador,
+    validar_celular_ecuador,
+    validar_correo_estricto,
+    validar_nombre_persona,
+)
+
 
 class CategoriaCreate(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
@@ -112,6 +119,30 @@ class VentaDirectaClienteRequest(BaseModel):
     correo: Optional[str] = None
     direccion: Optional[str] = None
 
+    @field_validator("nombre")
+    @classmethod
+    def _check_nombre(cls, v: Optional[str]) -> Optional[str]:
+        if v is None or not v.strip():
+            return None
+        return validar_nombre_persona(v, "nombre")
+
+    @field_validator("cedula")
+    @classmethod
+    def _check_cedula(cls, v: Optional[str]) -> Optional[str]:
+        return validar_cedula_ruc_ecuador(v, permitir_consumidor_final=True)
+
+    @field_validator("telefono")
+    @classmethod
+    def _check_telefono(cls, v: Optional[str]) -> Optional[str]:
+        return validar_celular_ecuador(v, permitir_fijo=True)
+
+    @field_validator("correo")
+    @classmethod
+    def _check_correo(cls, v: Optional[str]) -> Optional[str]:
+        if v is None or not v.strip():
+            return None
+        return validar_correo_estricto(v)
+
 
 class VentaDirectaRequest(BaseModel):
     """Contrato unificado de venta de mostrador (multi-ítem + retrocompatible 1-ítem)."""
@@ -193,6 +224,18 @@ class ContactoProveedorRequest(BaseModel):
     telefono: Optional[str] = None
     email: Optional[str] = None
     producto: Optional[str] = None
+
+    @field_validator("telefono")
+    @classmethod
+    def _check_tel(cls, v: Optional[str]) -> Optional[str]:
+        return validar_celular_ecuador(v, permitir_fijo=True)
+
+    @field_validator("email")
+    @classmethod
+    def _check_email(cls, v: Optional[str]) -> Optional[str]:
+        if v is None or not v.strip():
+            return None
+        return validar_correo_estricto(v)
 
 
 class EscaneoEntradaRequest(BaseModel):

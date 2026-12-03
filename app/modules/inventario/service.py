@@ -4,7 +4,7 @@ from typing import List, Dict, Any, Optional
 import csv
 import io
 from sqlalchemy.orm import Session
-from sqlalchemy import func
+from sqlalchemy import func, or_
 
 from app.core.access_scope import scoped_query
 from app.core.exceptions import EntityNotFoundError, BusinessValidationError, ConflictError
@@ -867,8 +867,14 @@ class KardexService:
     def listar_alertas_stock(db: Session) -> List[Dict[str, Any]]:
         prods = (
             db.query(Producto)
-            .filter(Producto.activo.is_not(False), Producto.stock <= Producto.stock_minimo)
-            .order_by(Producto.stock.asc())
+            .filter(
+                Producto.activo.is_not(False),
+                or_(
+                    Producto.stock <= Producto.stock_minimo,
+                    (Producto.stock - Producto.stock_reservado) <= Producto.stock_minimo,
+                ),
+            )
+            .order_by((Producto.stock - Producto.stock_reservado).asc(), Producto.stock.asc())
             .all()
         )
         return [p.to_dict() for p in prods]

@@ -83,13 +83,13 @@ def crear_cliente(
     db: Session = Depends(get_db),
     _: CurrentUser = Depends(require_roles("ADMIN", "MECANICO")),
 ):
-    """Registra internamente a un cliente y entrega una clave temporal fuerte una sola vez."""
-    contrasena_temporal = payload.contrasena_temporal or f"Om!{secrets.token_hex(3).upper()}{secrets.token_hex(3).lower()}9"
+    """Registra internamente a un cliente usando la contraseña definida en el formulario."""
+    contrasena_final = payload.contrasena or f"Om!{secrets.token_hex(3).upper()}{secrets.token_hex(3).lower()}9"
     usuario_in = UsuarioCreate(
         nombre_completo=payload.nombre_completo,
         nombre_usuario=payload.nombre_usuario,
         correo=payload.correo,
-        contrasena=contrasena_temporal,
+        contrasena=contrasena_final,
         pais="Ecuador",
         ciudad=payload.ciudad,
         telefono=payload.telefono,
@@ -102,7 +102,7 @@ def crear_cliente(
         "usuario": nuevo.to_dict(include_roles=True),
         "credencialTemporal": {
             "nombreUsuario": nuevo.nombre_usuario,
-            "contrasena": contrasena_temporal,
+            "contrasena": contrasena_final,
         },
     }
 

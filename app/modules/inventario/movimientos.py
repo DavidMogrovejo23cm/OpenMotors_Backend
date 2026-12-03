@@ -399,7 +399,12 @@ def registrar_escaneo(db, payload, entrada=True):
         "stock_anterior": mov.stock_anterior,
         "stock_nuevo": mov.stock_nuevo,
         "alerta_stock_minimo": prod.alerta_stock_minimo,
-        "mensaje_alerta": "ALERTA DE STOCK: se alcanzó el mínimo" if prod.alerta_stock_minimo else None,
+        "sin_stock": prod.sin_stock,
+        "mensaje_alerta": (
+            "ALERTA DE STOCK: producto sin existencias disponibles"
+            if prod.sin_stock
+            else ("ALERTA DE STOCK: se alcanzó el mínimo" if prod.alerta_stock_minimo else None)
+        ),
         "gasto_registrado": gasto_registrado,
     }
     if key:

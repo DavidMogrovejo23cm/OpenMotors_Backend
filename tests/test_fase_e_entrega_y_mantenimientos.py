@@ -138,7 +138,7 @@ def test_proceso_15_entrega_conforme_vehiculo_pagado(client: TestClient):
     payload = {
         "id_registro": 1,  # Orden pagada (Estado 7)
         "persona_recibe": "Dagumo",
-        "cedula_recibe": "1712345678",
+        "cedula_recibe": "1712345675",
         "firma_cliente_entrega": "data:image/png;base64,FIRMA_CONFORME_SALIDA",
         "kilometraje_salida": 10005,
         "observaciones": "Vehículo entregado limpio y probado a satisfacción del cliente",

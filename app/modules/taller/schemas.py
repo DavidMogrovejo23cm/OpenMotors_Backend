@@ -1,5 +1,7 @@
 from typing import Optional, List, Literal
-from pydantic import BaseModel, ConfigDict, Field, AliasChoices
+from pydantic import BaseModel, ConfigDict, Field, AliasChoices, field_validator
+
+from app.core.validaciones_ec import validar_cedula_ruc_ecuador, validar_nombre_persona
 
 
 class TipoCreate(BaseModel):
@@ -248,6 +250,16 @@ class EntregaVehiculoCreate(BaseModel):
     kilometraje_salida: Optional[int] = Field(default=None, validation_alias=AliasChoices("kilometraje_salida", "kilometrajeSalida"))
     observaciones: Optional[str] = None
     id_usuario_entrega: Optional[int] = Field(default=None, validation_alias=AliasChoices("id_usuario_entrega", "idUsuarioEntrega"))
+
+    @field_validator("persona_recibe")
+    @classmethod
+    def _check_persona(cls, v: str) -> str:
+        return validar_nombre_persona(v, "quien recibe") or ""
+
+    @field_validator("cedula_recibe")
+    @classmethod
+    def _check_cedula(cls, v: Optional[str]) -> Optional[str]:
+        return validar_cedula_ruc_ecuador(v, permitir_consumidor_final=False)
 
 
 class BitacoraReparacionUpdate(BaseModel):

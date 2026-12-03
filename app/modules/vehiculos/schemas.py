@@ -3,6 +3,8 @@ from datetime import date
 from typing import Optional
 from pydantic import BaseModel, ConfigDict, Field, AliasChoices, field_validator
 
+from app.core.validaciones_ec import validar_color_vehiculo, validar_vin_vehiculo
+
 _PLACA_RE = re.compile(r"^[A-Z0-9-]{5,10}$")
 
 
@@ -92,6 +94,16 @@ class VehiculoCreate(BaseModel):
     def check_modelo(cls, v: str) -> str:
         return _validar_texto_req(v, "modelo", 1) or ""
 
+    @field_validator("color")
+    @classmethod
+    def check_color(cls, v: Optional[str]) -> Optional[str]:
+        return validar_color_vehiculo(v)
+
+    @field_validator("vin")
+    @classmethod
+    def check_vin(cls, v: Optional[str]) -> Optional[str]:
+        return validar_vin_vehiculo(v)
+
 
 class VehiculoUpdate(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
@@ -154,3 +166,13 @@ class VehiculoUpdate(BaseModel):
     @classmethod
     def check_modelo(cls, v: Optional[str]) -> Optional[str]:
         return _validar_texto_req(v, "modelo", 1)
+
+    @field_validator("color")
+    @classmethod
+    def check_color(cls, v: Optional[str]) -> Optional[str]:
+        return validar_color_vehiculo(v)
+
+    @field_validator("vin")
+    @classmethod
+    def check_vin(cls, v: Optional[str]) -> Optional[str]:
+        return validar_vin_vehiculo(v)

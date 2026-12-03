@@ -121,7 +121,7 @@ def test_cliente_nuevo_vehiculo_cuatro_fotos_reales_y_diagnostico(api, monkeypat
     import app.shared.storage_service as storage
     monkeypatch.setattr(storage, "LOCAL_UPLOAD_ROOT", tmp_path)
     account = request_ok(c, "POST", "/api/quick-accounts/create", h[1], {
-        "nombreCompleto": "Cliente de recepción", "correo": "ingreso@example.test", "cedula": "0123456789",
+        "nombreCompleto": "Cliente de recepción", "correo": "ingreso@example.test", "cedula": "0102030418",
         "telefono": "0991234567", "placa": "ING-2026", "marca": "Kia", "modelo": "Rio", "anio": 2024, "kilometraje": 1000,
     })
     vehicle_id = account["vehiculo"]["id_vehiculo"]

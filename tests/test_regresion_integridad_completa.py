@@ -51,10 +51,11 @@ def ctx():
 
         # Crear cliente, 2 mecánicos, vehículo, categoría y 2 productos
         def _crear_usuario(username: str, correo: str, rol_nombre: str, cedula: str):
+            nombre_limpio = username.replace("_", " ").title()
             r = client.post(
                 "/api/usuarios",
                 json={
-                    "nombre_completo": f"Usuario {username}",
+                    "nombre_completo": f"Usuario {nombre_limpio}",
                     "nombre_usuario": username,
                     "correo": correo,
                     "contrasena": "Password123!",
@@ -78,9 +79,9 @@ def ctx():
             assert rl.status_code == 200, rl.text
             return {"id": uid, "headers": {"Authorization": f"Bearer {rl.json()['token']}"}}
 
-        cliente = _crear_usuario("cli_reg", "cli_reg@test.local", "CLIENTE", "1712345601")
-        mec1 = _crear_usuario("mec_uno", "mec_uno@test.local", "MECANICO", "1712345602")
-        mec2 = _crear_usuario("mec_dos", "mec_dos@test.local", "MECANICO", "1712345603")
+        cliente = _crear_usuario("cli_reg", "cli_reg@test.local", "CLIENTE", "1712345600")
+        mec1 = _crear_usuario("mec_uno", "mec_uno@test.local", "MECANICO", "1712345618")
+        mec2 = _crear_usuario("mec_dos", "mec_dos@test.local", "MECANICO", "1712345626")
 
         # Otorgar permiso de consumo al mecánico 1
         client.put(f"/api/usuarios/{mec1['id']}/permisos", json={"permisos": ["inventario_consumos"]}, headers=h_admin)

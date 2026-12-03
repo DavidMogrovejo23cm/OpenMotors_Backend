@@ -2,72 +2,32 @@ import re
 from typing import Optional
 from pydantic import BaseModel, ConfigDict, Field, AliasChoices, field_validator
 
-_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]{2,}$")
+from app.core.validaciones_ec import (
+    validar_cedula_ruc_ecuador,
+    validar_celular_ecuador,
+    validar_ciudad_ec,
+    validar_correo_estricto,
+    validar_nombre_persona,
+)
+
 _USERNAME_RE = re.compile(r"^[a-zA-Z0-9._-]{3,30}$")
-_CELULAR_EC_RE = re.compile(r"^(?:09\d{8}|\+?5939\d{8}|0[2-7]\d{7})$")
-_PHONE_FALLBACK_RE = re.compile(r"^[0-9+\-\s()]{9,20}$")
 _BCRYPT_RE = re.compile(r"^\$2[aby]\$\d{2}\$.{53}$")
 
 
 def _validar_texto_no_vacio(v: Optional[str], campo: str) -> Optional[str]:
-    if v is None:
-        return None
-    limpio = v.strip()
-    if not limpio:
-        raise ValueError(f"El campo '{campo}' no puede estar vacío")
-    return limpio
+    return validar_nombre_persona(v, campo)
 
 
 def _validar_email(v: Optional[str]) -> Optional[str]:
-    if v is None:
-        return None
-    limpio = v.strip().lower()
-    if not limpio or not _EMAIL_RE.match(limpio):
-        raise ValueError("El correo electrónico no tiene un formato válido")
-    return limpio
+    return validar_correo_estricto(v)
 
 
 def _validar_telefono(v: Optional[str]) -> Optional[str]:
-    if v is None:
-        return None
-    limpio = v.strip()
-    if not limpio:
-        return None
-    solo_digitos = re.sub(r"[\s\-()]", "", limpio)
-    if _CELULAR_EC_RE.match(solo_digitos):
-        digits_only = re.sub(r"\D", "", solo_digitos)
-        if len(set(digits_only[-8:])) == 1:
-            raise ValueError("El número celular no puede ser una secuencia repetida inválida")
-        return limpio
-    # Rechazar letras o números con menos de 9 dígitos
-    if not _PHONE_FALLBACK_RE.match(limpio):
-        raise ValueError("Ingresa un número celular válido (ej. 0991234567 o +593991234567)")
-    digits_only = re.sub(r"\D", "", limpio)
-    if len(digits_only) < 9 or len(digits_only) > 15 or len(set(digits_only)) == 1:
-        raise ValueError("Ingresa un número celular válido de 10 dígitos (ej. 0991234567)")
-    return limpio
+    return validar_celular_ecuador(v, permitir_fijo=False)
 
 
 def _validar_cedula(v: Optional[str]) -> Optional[str]:
-    if v is None:
-        return None
-    limpio = v.strip()
-    if not limpio:
-        return None
-    if not limpio.isdigit():
-        raise ValueError("La cédula/RUC debe contener únicamente dígitos numéricos")
-    if len(limpio) not in (10, 13):
-        raise ValueError("La cédula debe tener 10 dígitos (o 13 dígitos si es RUC)")
-    if len(set(limpio)) == 1:
-        raise ValueError("El número de cédula ingresado no es válido")
-    provincia = int(limpio[:2])
-    if not ((1 <= provincia <= 24) or provincia == 30):
-        raise ValueError("Código de provincia inválido en la cédula ecuatoriana (01-24 o 30)")
-    if len(limpio) == 10 and int(limpio[2]) > 5:
-        raise ValueError("El tercer dígito de una cédula ecuatoriana debe estar entre 0 y 5")
-    if len(limpio) == 13 and limpio[10:] == "000":
-        raise ValueError("Los últimos tres dígitos del RUC no pueden ser 000")
-    return limpio
+    return validar_cedula_ruc_ecuador(v, permitir_consumidor_final=False)
 
 
 def _validar_username_opcional(v: Optional[str]) -> Optional[str]:
@@ -146,6 +106,11 @@ class UsuarioCreate(BaseModel):
     def check_contrasena(cls, v: str) -> str:
         return _validar_contrasena_fuerte(v) or ""
 
+    @field_validator("ciudad")
+    @classmethod
+    def check_ciudad(cls, v: Optional[str]) -> Optional[str]:
+        return validar_ciudad_ec(v)
+
 
 class UsuarioUpdate(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
@@ -193,6 +158,11 @@ class UsuarioUpdate(BaseModel):
     @classmethod
     def check_contrasena(cls, v: Optional[str]) -> Optional[str]:
         return _validar_contrasena_fuerte(v)
+
+    @field_validator("ciudad")
+    @classmethod
+    def check_ciudad(cls, v: Optional[str]) -> Optional[str]:
+        return validar_ciudad_ec(v)
 
 
 class LoginRequest(BaseModel):
@@ -245,11 +215,11 @@ class ClienteCreate(BaseModel):
     nombre_completo: str = Field(..., min_length=2, validation_alias=AliasChoices("nombreCompleto", "nombre_completo"))
     nombre_usuario: Optional[str] = Field(default=None, validation_alias=AliasChoices("nombreUsuario", "nombre_usuario"))
     correo: str
-    contrasena_temporal: Optional[str] = Field(
+    contrasena: Optional[str] = Field(
         default=None,
         min_length=8,
         max_length=128,
-        validation_alias=AliasChoices("contrasenaTemporal", "contrasena_temporal"),
+        validation_alias=AliasChoices("contrasena", "password", "contrasenaTemporal", "contrasena_temporal"),
     )
     telefono: Optional[str] = None
     cedula: Optional[str] = None
@@ -281,10 +251,15 @@ class ClienteCreate(BaseModel):
     def check_cedula(cls, v: Optional[str]) -> Optional[str]:
         return _validar_cedula(v)
 
-    @field_validator("contrasena_temporal")
+    @field_validator("contrasena")
     @classmethod
-    def check_temp_pwd(cls, v: Optional[str]) -> Optional[str]:
+    def check_pwd(cls, v: Optional[str]) -> Optional[str]:
         return _validar_contrasena_fuerte(v)
+
+    @field_validator("ciudad")
+    @classmethod
+    def check_ciudad(cls, v: Optional[str]) -> Optional[str]:
+        return validar_ciudad_ec(v)
 
 
 class UsuarioEstadoUpdate(BaseModel):

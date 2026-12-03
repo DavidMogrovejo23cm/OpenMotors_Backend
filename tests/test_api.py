@@ -59,7 +59,7 @@ def test_auth_and_users(client: TestClient):
             "correo": "juan@test.com",
             "contrasena": "Password123",
             "telefono": "0991234567",
-            "cedula": "1712345678",
+            "cedula": "1712345675",
         },
         headers=headers,
     )
@@ -345,7 +345,7 @@ def test_quick_accounts_diagnosticos_proveedores_and_stock_restore(client: TestC
             "nombreCompleto": "María Rápida",
             "correo": "maria.rapida@test.com",
             "telefono": "0987654321",
-            "cedula": "0102030405",
+            "cedula": "0102030400",
             "placa": "IBC-999Z",
             "marca": "Honda",
             "modelo": "CB 190R",
@@ -461,7 +461,7 @@ def test_rf01_registro_publico_usuario(client: TestClient):
         "nombre_usuario": "cmendoza",
         "correo": "cmendoza@correo.com",
         "contrasena": "Password123*",
-        "cedula": "1720304050",
+        "cedula": "1720304052",
         "telefono": "0987654321",
         "direccion": "Av. Amazonas y Colón",
         "ciudad": "Quito",
@@ -473,7 +473,7 @@ def test_rf01_registro_publico_usuario(client: TestClient):
     usuario = data["usuario"]
     assert usuario["nombre_usuario"] == "cmendoza"
     assert usuario["correo"] == "cmendoza@correo.com"
-    assert usuario["cedula"] == "1720304050"
+    assert usuario["cedula"] == "1720304052"
     # Rol CLIENTE asignado automáticamente
     nombres_roles = [r["rol"]["nombre"] for r in usuario.get("roles", []) if "rol" in r]
     assert "CLIENTE" in nombres_roles
@@ -487,13 +487,13 @@ def test_rf01_registro_publico_usuario(client: TestClient):
     assert "token" in login_res.json()
 
     # 4. Rechazo por duplicidad de nombre de usuario
-    dup_user = {**valido, "correo": "otro@correo.com", "cedula": "1720304051"}
+    dup_user = {**valido, "correo": "otro@correo.com", "cedula": "1720304060"}
     res_dup_u = client.post("/api/usuarios/registro", json=dup_user)
     assert res_dup_u.status_code == 409
     assert "nombre de usuario ya está en uso" in (res_dup_u.json().get("mensaje") or res_dup_u.json().get("error"))
 
     # 5. Rechazo por duplicidad de correo electrónico
-    dup_mail = {**valido, "nombre_usuario": "cmendoza2", "cedula": "1720304052"}
+    dup_mail = {**valido, "nombre_usuario": "cmendoza2", "cedula": "1720304078"}
     res_dup_m = client.post("/api/usuarios/registro", json=dup_mail)
     assert res_dup_m.status_code == 409
     assert "correo electrónico ya está registrado" in (res_dup_m.json().get("mensaje") or res_dup_m.json().get("error"))

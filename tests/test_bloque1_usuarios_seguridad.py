@@ -113,7 +113,7 @@ def test_rf06_edicion_cliente_por_recepcion_y_auditoria(api):
     # Recepcionista edita datos de contacto del cliente u4
     upd = client.put(
         "/api/usuarios/4",
-        json={"nombre_completo": "Cliente Editado", "telefono": "0998887777", "cedula": "0102030405", "direccion": "Av. Loja 123"},
+        json={"nombre_completo": "Cliente Editado", "telefono": "0998887777", "cedula": "0102030400", "direccion": "Av. Loja 123"},
         headers=headers[2],
     )
     assert upd.status_code == 200, upd.text
@@ -121,7 +121,7 @@ def test_rf06_edicion_cliente_por_recepcion_y_auditoria(api):
     assert upd.json()["telefono"] == "0998887777"
 
     # Admin intenta asignar la misma cédula a otro cliente u5 -> 409 Conflict
-    dup = client.put("/api/usuarios/5", json={"cedula": "0102030405"}, headers=headers[1])
+    dup = client.put("/api/usuarios/5", json={"cedula": "0102030400"}, headers=headers[1])
     assert dup.status_code == 409
 
     # Auditoría solo accesible por ADMIN

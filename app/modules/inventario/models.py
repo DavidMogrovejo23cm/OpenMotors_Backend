@@ -53,12 +53,17 @@ class Producto(Base):
     categoria = relationship("Categoria", lazy="joined")
 
     @property
-    def alerta_stock_minimo(self) -> bool:
-        return int(self.stock or 0) <= int(self.stock_minimo if self.stock_minimo is not None else 2)
-
-    @property
     def stock_disponible(self) -> int:
         return max(0, int(self.stock or 0) - int(self.stock_reservado or 0))
+
+    @property
+    def sin_stock(self) -> bool:
+        return int(self.stock or 0) <= 0 or self.stock_disponible <= 0
+
+    @property
+    def alerta_stock_minimo(self) -> bool:
+        minimo = int(self.stock_minimo if self.stock_minimo is not None else 2)
+        return int(self.stock or 0) <= minimo or self.stock_disponible <= minimo
 
     def to_dict(self) -> dict:
         data = {
@@ -79,6 +84,7 @@ class Producto(Base):
             "stock_minimo": int(self.stock_minimo if self.stock_minimo is not None else 2),
             "stock_reservado": int(self.stock_reservado or 0),
             "stock_disponible": self.stock_disponible,
+            "sin_stock": self.sin_stock,
             "alerta_stock_minimo": self.alerta_stock_minimo,
             "duracion_estimada_km": self.duracion_estimada_km,
             "ubicacion_bodega": self.ubicacion_bodega,
@@ -93,7 +99,7 @@ class Producto(Base):
         session = object_session(self)
         actor = session.info.get("actor") if session else None
         if actor and not actor.roles.intersection({"ADMIN", "MECANICO"}):
-            for key in ("costo", "stock", "stock_minimo", "stock_reservado", "stock_disponible", "alerta_stock_minimo", "ubicacion_bodega", "proveedor", "codigo_proveedor", "codigo_distribuidor"):
+            for key in ("costo", "stock", "stock_minimo", "stock_reservado", "stock_disponible", "sin_stock", "alerta_stock_minimo", "ubicacion_bodega", "proveedor", "codigo_proveedor", "codigo_distribuidor"):
                 data.pop(key, None)
         return data
 
