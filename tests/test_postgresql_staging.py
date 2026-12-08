@@ -33,7 +33,10 @@ def _connect_pg():
 def test_pg_migracion_idempotente_y_restauracion_secuencias(tmp_path: Path):
     """Comprueba creación/migración idempotente y restauración con setval en PostgreSQL real."""
     from app.core.database import Base
-    from app.core.migrations import ejecutar_migraciones
+    from app.core.migrations import (
+        migrate_vehicle_schema, migrate_order_states, migrate_workshop_schema,
+        migrate_users_security_schema, migrate_finance_schema,
+    )
     from app.modules.inventario.models import Categoria, Producto
     from app.modules.sistema.backup import BackupService
 
@@ -41,8 +44,11 @@ def test_pg_migracion_idempotente_y_restauracion_secuencias(tmp_path: Path):
     try:
         Base.metadata.drop_all(bind=engine)
         Base.metadata.create_all(bind=engine)
-        ejecutar_migraciones(engine)
-        ejecutar_migraciones(engine)
+        for _ in range(2):
+            for migrate in (migrate_vehicle_schema, migrate_order_states,
+                            migrate_users_security_schema, migrate_finance_schema,
+                            migrate_workshop_schema):
+                migrate(engine)
 
         insp = inspect(engine)
         assert "ultimo_cambio_trabajo" in {c["name"] for c in insp.get_columns("registros")}

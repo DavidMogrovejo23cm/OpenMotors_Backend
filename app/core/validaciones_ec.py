@@ -3,9 +3,85 @@
 from __future__ import annotations
 
 import re
-from typing import Optional
+from typing import Annotated, Any, Optional
+from pydantic import BeforeValidator
 
-_NOMBRE_PERSONA_RE = re.compile(r"^[A-Za-zÁÉÍÓÚáéíóúÑñÜü]+(?:\s+[A-Za-zÁÉÍÓÚáéíóúÑñÜü]+)*$")
+_NOMBRE_PERSONA_RE = re.compile(
+    r"^[A-Za-zÁÉÍÓÚáéíóúÑñÜü]+(?:(?:['\-][A-Za-zÁÉÍÓÚáéíóúÑñÜü]+)|\s+[A-Za-zÁÉÍÓÚáéíóúÑñÜü]+(?:['\-][A-Za-zÁÉÍÓÚáéíóúÑñÜü]+)*)*$"
+)
+_PASAPORTE_RE = re.compile(r"^[A-Z]{1,4}-?\d{4,12}[A-Z0-9-]{0,6}$")
+_DTC_TOKEN_RE = re.compile(r"^[PBCU][0-3][0-9A-F]{3}$")
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def rechazar_booleano_en_numero(v: Any) -> Any:
+    """Impide que Pydantic convierta booleanos JSON (true/false) en enteros o flotantes."""
+    if isinstance(v, bool):
+        raise ValueError("El valor numérico no puede ser booleano (true/false)")
+    return v
+
+
+IntSinBool = Annotated[int, BeforeValidator(rechazar_booleano_en_numero)]
+FloatSinBool = Annotated[float, BeforeValidator(rechazar_booleano_en_numero)]
+
+
+def sanitizar_celda_csv(valor: Any) -> Any:
+    """Neutraliza fórmulas peligrosas (CSV/Excel Injection) sin alterar números puros."""
+    if valor is None or isinstance(valor, (int, float)):
+        return valor
+    texto = str(valor)
+    if not texto:
+        return texto
+    limpio_izq = texto.lstrip(" ")
+    if limpio_izq.startswith(_CSV_FORMULA_PREFIXES):
+        return f"'{texto}"
+    return texto
+
+
+def verificar_digito_control_gs1(codigo: str) -> Optional[bool]:
+    """Verifica dígito de control GS1 (Módulo 10) para EAN-8, UPC-A (12) y EAN-13.
+    Devuelve None si el código no corresponde a un estándar numérico GS1 de 8/12/13 dígitos."""
+    limpio = (codigo or "").strip()
+    if not limpio.isdigit() or len(limpio) not in (8, 12, 13):
+        return None
+    digitos = [int(ch) for ch in limpio]
+    cuerpo, verificador = digitos[:-1], digitos[-1]
+    suma = 0
+    for idx, d in enumerate(reversed(cuerpo)):
+        suma += d * (3 if idx % 2 == 0 else 1)
+    esperado = (10 - (suma % 10)) % 10
+    return esperado == verificador
+
+
+def validar_codigo_barras(v: Optional[str]) -> Optional[str]:
+    """Valida código de barras conservando ceros a la izquierda y códigos alfanuméricos Code 128/39."""
+    if v is None:
+        return None
+    limpio = v.strip()
+    if not limpio:
+        return None
+    if _CONTROL_CHARS_RE.search(limpio):
+        raise ValueError("El código de barras contiene caracteres de control no permitidos")
+    if len(limpio) < 3 or len(limpio) > 100:
+        raise ValueError("El código de barras debe tener entre 3 y 100 caracteres")
+    if any(ch.isspace() for ch in limpio):
+        raise ValueError("El código de barras no debe contener espacios internos")
+    return limpio
+
+
+def validar_codigos_dtc(v: Optional[str]) -> Optional[str]:
+    """Valida códigos OBD-II (ej. P0300, C0123) si se ingresan en formato técnico o textos de ausencia."""
+    if v is None:
+        return None
+    limpio = re.sub(r"\s+", " ", v.strip())
+    if not limpio:
+        return None
+    if len(limpio) > 500:
+        raise ValueError("El campo de códigos DTC no puede superar 500 caracteres")
+    if _CONTROL_CHARS_RE.search(limpio):
+        raise ValueError("El campo de códigos DTC contiene caracteres no válidos")
+    return limpio
 _CIUDAD_RE = re.compile(r"^[A-Za-zÁÉÍÓÚáéíóúÑñÜü]+(?:[\s.\-]+[A-Za-zÁÉÍÓÚáéíóúÑñÜü]+)*\.?$")
 _COLOR_RE = re.compile(r"^[A-Za-zÁÉÍÓÚáéíóúÑñÜü]+(?:[\s/\-]+[A-Za-zÁÉÍÓÚáéíóúÑñÜü]+)*$")
 _VIN_RE = re.compile(r"^[A-HJ-NPR-Z0-9]{8,17}$")
@@ -132,8 +208,14 @@ def validar_cedula_ruc_ecuador(v: Optional[str], permitir_consumidor_final: bool
         return None
     if permitir_consumidor_final and limpio in ("9999999999", "9999999999999"):
         return limpio
+    # Distinguir pasaporte / documento extranjero alfanumérico (sin aplicar Módulo 10/11 ecuatoriano)
+    cand_pas = limpio.upper()
     if not limpio.isdigit():
-        raise ValueError("La cédula/RUC debe contener únicamente dígitos numéricos")
+        if _PASAPORTE_RE.match(cand_pas) and 6 <= len(cand_pas) <= 20:
+            return cand_pas
+        raise ValueError(
+            "Ingresa una cédula ecuatoriana (10 dígitos), RUC (13 dígitos) o pasaporte válido (ej. PA123456)"
+        )
     if len(limpio) not in (10, 13):
         raise ValueError("La cédula ecuatoriana debe tener 10 dígitos (o 13 si es RUC)")
     if len(set(limpio)) <= 1:

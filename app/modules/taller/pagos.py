@@ -30,7 +30,7 @@ def registrar_abono(db: Session, reg, monto, metodo: str, actor: int, referencia
         valor = Decimal(str(monto))
     except InvalidOperation:
         raise BusinessValidationError("Monto inválido")
-    if not valor.is_finite() or valor <= 0 or valor != valor.quantize(Decimal("0.01")):
+    if not valor.is_finite() or valor <= 0 or valor > Decimal("9999999999.99") or valor != valor.quantize(Decimal("0.01")):
         raise BusinessValidationError("El monto debe ser positivo y tener máximo dos decimales")
     metodo = metodo.upper()
     if metodo not in {"EFECTIVO", "TRANSFERENCIA", "TARJETA"}:

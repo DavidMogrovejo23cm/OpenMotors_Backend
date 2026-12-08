@@ -2,7 +2,7 @@
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Optional
-from sqlalchemy import func
+from sqlalchemy import func, text, update
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import BusinessValidationError, ConflictError
@@ -49,6 +49,8 @@ def _parse_money(val: Any, allow_zero: bool = False) -> float:
     else:
         if dec <= 0:
             raise BusinessValidationError("El monto debe ser mayor a cero")
+    if dec > Decimal("9999999999.99"):
+        raise BusinessValidationError("El monto supera el máximo permitido")
     if dec != dec.quantize(Decimal("0.01")):
         raise BusinessValidationError("El monto debe tener máximo dos decimales")
     return float(dec)
@@ -361,6 +363,17 @@ class FinanzasService:
 
 class CajaService:
     @staticmethod
+    def bloquear_operacion(db: Session) -> None:
+        """Serializa el saldo global hasta commit/rollback, incluso sin caja abierta."""
+        if db.get_bind().dialect.name == "postgresql":
+            db.execute(text("SELECT pg_advisory_xact_lock(674201, 1)"))
+        elif db.get_bind().dialect.name == "sqlite":
+            # Una escritura sin filas toma el bloqueo de escritura sin alterar datos.
+            db.execute(update(CierreCaja).where(CierreCaja.id_cierre == -1)
+                       .values(estado=CierreCaja.estado)
+                       .execution_options(synchronize_session=False))
+
+    @staticmethod
     def saldo_actual(db: Session) -> float:
         ultimo = (
             db.query(MovimientoCaja)
@@ -375,6 +388,7 @@ class CajaService:
             db.query(CierreCaja)
             .filter(CierreCaja.estado == "ABIERTA")
             .order_by(CierreCaja.id_cierre.desc())
+            .populate_existing()
             .first()
         )
 
@@ -419,6 +433,7 @@ class CajaService:
 
     @staticmethod
     def abrir_caja(db: Session, monto_inicial: Any, observaciones: Optional[str], actor_id: int) -> Dict[str, Any]:
+        CajaService.bloquear_operacion(db)
         if CajaService.sesion_abierta(db):
             raise BusinessValidationError("Ya existe una caja abierta. Ciérrala antes de abrir una nueva.")
         monto = _parse_money(monto_inicial, allow_zero=True)
@@ -473,6 +488,7 @@ class CajaService:
         actor_id: int,
         id_registro: Optional[int] = None,
     ) -> Dict[str, Any]:
+        CajaService.bloquear_operacion(db)
         tipo_norm = (tipo or "").strip().upper()
         if tipo_norm not in ("INGRESO", "RETIRO"):
             raise BusinessValidationError("El tipo de movimiento debe ser INGRESO o RETIRO")
@@ -530,6 +546,7 @@ class CajaService:
         observaciones: Optional[str],
         actor_id: int,
     ) -> Dict[str, Any]:
+        CajaService.bloquear_operacion(db)
         abierta = CajaService.sesion_abierta(db)
         if not abierta:
             raise BusinessValidationError("No hay una sesión de caja abierta para cerrar")
@@ -574,6 +591,7 @@ class CajaService:
     @staticmethod
     def registrar_cobro_efectivo_si_abierta(db: Session, id_registro: int, monto: float, actor_id: int) -> None:
         """Si hay caja abierta, refleja el abono en efectivo dentro de los movimientos de caja."""
+        CajaService.bloquear_operacion(db)
         abierta = CajaService.sesion_abierta(db)
         if not abierta:
             return
@@ -603,6 +621,7 @@ class CajaService:
         actor_id: int,
     ) -> None:
         """Si hay caja abierta, registra la venta de mostrador en efectivo en la misma transacción."""
+        CajaService.bloquear_operacion(db)
         abierta = CajaService.sesion_abierta(db)
         if not abierta or float(monto) <= 0:
             return
@@ -633,6 +652,7 @@ class CajaService:
         actor_id: int,
     ) -> None:
         """Si hay caja abierta y la venta anulada fue en efectivo, registra la reversión en caja."""
+        CajaService.bloquear_operacion(db)
         abierta = CajaService.sesion_abierta(db)
         if not abierta or float(monto) <= 0:
             return

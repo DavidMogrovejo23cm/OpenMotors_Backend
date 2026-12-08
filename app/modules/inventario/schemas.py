@@ -2,8 +2,11 @@ from typing import Optional, List, Any
 from pydantic import BaseModel, ConfigDict, Field, AliasChoices, field_validator
 
 from app.core.validaciones_ec import (
+    FloatSinBool,
+    IntSinBool,
     validar_cedula_ruc_ecuador,
     validar_celular_ecuador,
+    validar_codigo_barras,
     validar_correo_estricto,
     validar_nombre_persona,
 )
@@ -37,16 +40,21 @@ class ProductoCreate(BaseModel):
     descripcion: str = Field(default="", max_length=500)
     unidad_medida: str = Field(default="UNIDAD", min_length=1, max_length=30, validation_alias=AliasChoices("unidad_medida", "unidadMedida"))
     activo: bool = True
-    costo: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
-    pvp: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
-    stock: int = Field(default=0, ge=0)
-    stock_minimo: Optional[int] = Field(default=2, ge=0, validation_alias=AliasChoices("stock_minimo", "stockMinimo"))
-    duracion_estimada_km: Optional[int] = Field(default=None, ge=0, validation_alias=AliasChoices("duracion_estimada_km", "duracionEstimadaKm"))
+    costo: FloatSinBool = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    pvp: FloatSinBool = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    stock: IntSinBool = Field(default=0, ge=0)
+    stock_minimo: Optional[IntSinBool] = Field(default=2, ge=0, validation_alias=AliasChoices("stock_minimo", "stockMinimo"))
+    duracion_estimada_km: Optional[IntSinBool] = Field(default=None, ge=0, validation_alias=AliasChoices("duracion_estimada_km", "duracionEstimadaKm"))
     ubicacion_bodega: Optional[str] = Field(default=None, max_length=100, validation_alias=AliasChoices("ubicacion_bodega", "ubicacionBodega"))
-    id_categoria: int = Field(..., ge=1, validation_alias=AliasChoices("id_categoria", "idCategoria"))
+    id_categoria: IntSinBool = Field(..., ge=1, validation_alias=AliasChoices("id_categoria", "idCategoria"))
     ruta_imagenproductos: Optional[str] = Field(
         default=None, max_length=500, validation_alias=AliasChoices("ruta_imagenproductos", "rutaImagenProductos")
     )
+
+    @field_validator("codigo_barras")
+    @classmethod
+    def _check_barcode(cls, v: Optional[str]) -> Optional[str]:
+        return validar_codigo_barras(v)
 
     @field_validator("nombre", "codigo_personal", "unidad_medida")
     @classmethod
@@ -70,16 +78,21 @@ class ProductoUpdate(BaseModel):
     descripcion: Optional[str] = Field(default=None, max_length=500)
     unidad_medida: Optional[str] = Field(default=None, max_length=30, validation_alias=AliasChoices("unidad_medida", "unidadMedida"))
     activo: Optional[bool] = None
-    costo: Optional[float] = Field(default=None, ge=0.0, allow_inf_nan=False)
-    pvp: Optional[float] = Field(default=None, ge=0.0, allow_inf_nan=False)
-    stock: Optional[int] = Field(default=None, ge=0)
-    stock_minimo: Optional[int] = Field(default=None, ge=0, validation_alias=AliasChoices("stock_minimo", "stockMinimo"))
-    duracion_estimada_km: Optional[int] = Field(default=None, ge=0, validation_alias=AliasChoices("duracion_estimada_km", "duracionEstimadaKm"))
+    costo: Optional[FloatSinBool] = Field(default=None, ge=0.0, allow_inf_nan=False)
+    pvp: Optional[FloatSinBool] = Field(default=None, ge=0.0, allow_inf_nan=False)
+    stock: Optional[IntSinBool] = Field(default=None, ge=0)
+    stock_minimo: Optional[IntSinBool] = Field(default=None, ge=0, validation_alias=AliasChoices("stock_minimo", "stockMinimo"))
+    duracion_estimada_km: Optional[IntSinBool] = Field(default=None, ge=0, validation_alias=AliasChoices("duracion_estimada_km", "duracionEstimadaKm"))
     ubicacion_bodega: Optional[str] = Field(default=None, max_length=100, validation_alias=AliasChoices("ubicacion_bodega", "ubicacionBodega"))
-    id_categoria: Optional[int] = Field(default=None, ge=1, validation_alias=AliasChoices("id_categoria", "idCategoria"))
+    id_categoria: Optional[IntSinBool] = Field(default=None, ge=1, validation_alias=AliasChoices("id_categoria", "idCategoria"))
     ruta_imagenproductos: Optional[str] = Field(
         default=None, max_length=500, validation_alias=AliasChoices("ruta_imagenproductos", "rutaImagenProductos")
     )
+
+    @field_validator("codigo_barras")
+    @classmethod
+    def _check_barcode(cls, v: Optional[str]) -> Optional[str]:
+        return validar_codigo_barras(v)
 
     @field_validator("nombre", "codigo_personal", "unidad_medida")
     @classmethod
@@ -101,9 +114,9 @@ class ProductoEstadoUpdate(BaseModel):
 class VentaDirectaItemRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
-    id_producto: int = Field(..., ge=1, validation_alias=AliasChoices("id_producto", "idProducto"))
-    cantidad: int = Field(..., ge=1, le=100000)
-    precio_unitario: Optional[float] = Field(
+    id_producto: IntSinBool = Field(..., ge=1, validation_alias=AliasChoices("id_producto", "idProducto"))
+    cantidad: IntSinBool = Field(..., ge=1, le=100000)
+    precio_unitario: Optional[FloatSinBool] = Field(
         default=None, ge=0.0, allow_inf_nan=False,
         validation_alias=AliasChoices("precio_unitario", "precioUnitario", "pvp"),
     )
@@ -149,9 +162,9 @@ class VentaDirectaRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     items: Optional[List[VentaDirectaItemRequest]] = None
-    id_producto: Optional[int] = Field(default=None, ge=1, validation_alias=AliasChoices("id_producto", "idProducto"))
-    cantidad: Optional[int] = Field(default=1, ge=1)
-    precio_unitario: Optional[float] = Field(
+    id_producto: Optional[IntSinBool] = Field(default=None, ge=1, validation_alias=AliasChoices("id_producto", "idProducto"))
+    cantidad: Optional[IntSinBool] = Field(default=1, ge=1)
+    precio_unitario: Optional[FloatSinBool] = Field(
         default=None, ge=0.0, allow_inf_nan=False,
         validation_alias=AliasChoices("precio_unitario", "precioUnitario", "pvp"),
     )
@@ -162,7 +175,7 @@ class VentaDirectaRequest(BaseModel):
     cliente_correo: Optional[str] = Field(default=None, validation_alias=AliasChoices("cliente_correo", "clienteCorreo"))
     cliente_direccion: Optional[str] = Field(default=None, validation_alias=AliasChoices("cliente_direccion", "clienteDireccion"))
     cliente_tipo: Optional[str] = Field(default=None, validation_alias=AliasChoices("cliente_tipo", "clienteTipo"))
-    id_usuario: Optional[int] = Field(default=None, validation_alias=AliasChoices("id_usuario", "idUsuario"))
+    id_usuario: Optional[IntSinBool] = Field(default=None, validation_alias=AliasChoices("id_usuario", "idUsuario"))
     metodo_pago: Optional[str] = Field(
         default=None, max_length=30,
         validation_alias=AliasChoices("metodo_pago", "metodoPago", "metodo"),
@@ -193,12 +206,12 @@ class ItemComprobanteVenta(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     nombre: str = Field(..., min_length=1, validation_alias=AliasChoices("nombre", "nombreProducto", "nombre_producto"))
-    cantidad: int = Field(default=1, ge=1)
-    precio_unitario: float = Field(
+    cantidad: IntSinBool = Field(default=1, ge=1)
+    precio_unitario: FloatSinBool = Field(
         default=0.0, ge=0.0, allow_inf_nan=False,
         validation_alias=AliasChoices("precio_unitario", "precioUnitario", "pvp"),
     )
-    subtotal: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    subtotal: FloatSinBool = Field(default=0.0, ge=0.0, allow_inf_nan=False)
 
 
 class ComprobanteVentaRequest(BaseModel):
@@ -209,12 +222,12 @@ class ComprobanteVentaRequest(BaseModel):
     cedula: Optional[str] = None
     telefono: Optional[str] = None
     direccion: Optional[str] = None
-    id_factura: Optional[int] = Field(default=None, validation_alias=AliasChoices("id_factura", "idFactura"))
+    id_factura: Optional[IntSinBool] = Field(default=None, validation_alias=AliasChoices("id_factura", "idFactura"))
     referencia: Optional[str] = None
     fecha: Optional[str] = None
     cliente: Optional[dict[str, Any]] = None
     items: List[ItemComprobanteVenta] = []
-    total: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+    total: FloatSinBool = Field(default=0.0, ge=0.0, allow_inf_nan=False)
 
 
 class ContactoProveedorRequest(BaseModel):
@@ -242,26 +255,26 @@ class EscaneoEntradaRequest(BaseModel):
     """Solicitud de ingreso a bodega (manual o escaneo) con motivo obligatorio e idempotencia."""
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
-    id_registro: Optional[int] = Field(default=None, validation_alias=AliasChoices("id_registro", "idRegistro"))
+    id_registro: Optional[IntSinBool] = Field(default=None, validation_alias=AliasChoices("id_registro", "idRegistro"))
     id_operacion: Optional[str] = Field(default=None, min_length=1, max_length=100, validation_alias=AliasChoices("id_operacion", "idOperacion"))
     codigo_barras: str = Field(..., min_length=1, max_length=100, validation_alias=AliasChoices("codigo_barras", "codigoBarras", "codigo"))
-    cantidad: int = Field(default=1, ge=1, le=100000)
-    costo_unitario: Optional[float] = Field(default=None, ge=0.0, allow_inf_nan=False, validation_alias=AliasChoices("costo_unitario", "costoUnitario", "costo"))
-    precio_venta: Optional[float] = Field(default=None, ge=0.0, allow_inf_nan=False, validation_alias=AliasChoices("precio_venta", "precioVenta", "pvp"))
+    cantidad: IntSinBool = Field(default=1, ge=1, le=100000)
+    costo_unitario: Optional[FloatSinBool] = Field(default=None, ge=0.0, allow_inf_nan=False, validation_alias=AliasChoices("costo_unitario", "costoUnitario", "costo"))
+    precio_venta: Optional[FloatSinBool] = Field(default=None, ge=0.0, allow_inf_nan=False, validation_alias=AliasChoices("precio_venta", "precioVenta", "pvp"))
     numero_factura_proveedor: Optional[str] = Field(default=None, validation_alias=AliasChoices("numero_factura_proveedor", "numeroFacturaProveedor", "factura"))
     comprobante_url: Optional[str] = Field(default=None, validation_alias=AliasChoices("comprobante_url", "comprobanteUrl", "fotoFactura"))
     proveedor: Optional[str] = None
     origen: Optional[str] = "COMPRA_PROVEEDOR"
-    id_usuario: Optional[int] = Field(default=None, validation_alias=AliasChoices("id_usuario", "idUsuario"))
+    id_usuario: Optional[IntSinBool] = Field(default=None, validation_alias=AliasChoices("id_usuario", "idUsuario"))
     motivo: str = Field(..., min_length=2, max_length=500)
     registrar_gasto: bool = Field(default=False, validation_alias=AliasChoices("registrar_gasto", "registrarGasto"))
     crear_si_no_existe: Optional[bool] = Field(default=False, validation_alias=AliasChoices("crear_si_no_existe", "crearSiNoExiste"))
     nombre: Optional[str] = None
     marca: Optional[str] = "Genérico"
     unidad_medida: Optional[str] = Field(default="UNIDAD", validation_alias=AliasChoices("unidad_medida", "unidadMedida"))
-    id_categoria: Optional[int] = Field(default=None, validation_alias=AliasChoices("id_categoria", "idCategoria"))
-    stock_minimo: Optional[int] = Field(default=2, ge=0, validation_alias=AliasChoices("stock_minimo", "stockMinimo"))
-    duracion_estimada_km: Optional[int] = Field(default=None, ge=0, validation_alias=AliasChoices("duracion_estimada_km", "duracionEstimadaKm"))
+    id_categoria: Optional[IntSinBool] = Field(default=None, validation_alias=AliasChoices("id_categoria", "idCategoria"))
+    stock_minimo: Optional[IntSinBool] = Field(default=2, ge=0, validation_alias=AliasChoices("stock_minimo", "stockMinimo"))
+    duracion_estimada_km: Optional[IntSinBool] = Field(default=None, ge=0, validation_alias=AliasChoices("duracion_estimada_km", "duracionEstimadaKm"))
 
     @field_validator("motivo", "codigo_barras")
     @classmethod
@@ -278,9 +291,9 @@ class EscaneoSalidaRequest(BaseModel):
 
     id_operacion: Optional[str] = Field(default=None, min_length=1, max_length=100, validation_alias=AliasChoices("id_operacion", "idOperacion"))
     codigo_barras: str = Field(..., min_length=1, max_length=100, validation_alias=AliasChoices("codigo_barras", "codigoBarras", "codigo"))
-    cantidad: int = Field(default=1, ge=1, le=100000)
-    id_registro: Optional[int] = Field(default=None, validation_alias=AliasChoices("id_registro", "idRegistro"))
-    id_usuario: Optional[int] = Field(default=None, validation_alias=AliasChoices("id_usuario", "idUsuario"))
+    cantidad: IntSinBool = Field(default=1, ge=1, le=100000)
+    id_registro: Optional[IntSinBool] = Field(default=None, validation_alias=AliasChoices("id_registro", "idRegistro"))
+    id_usuario: Optional[IntSinBool] = Field(default=None, validation_alias=AliasChoices("id_usuario", "idUsuario"))
     origen: Optional[str] = "TALLER_ORDEN"
     motivo: str = Field(..., min_length=2, max_length=500)
 
@@ -297,10 +310,10 @@ class AjusteInventarioRequest(BaseModel):
     """Ajuste administrativo explícito, autorizado y auditado de inventario (HU-27 / HU-30 / HU-33)."""
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
-    id_producto: Optional[int] = Field(default=None, ge=1, validation_alias=AliasChoices("id_producto", "idProducto"))
+    id_producto: Optional[IntSinBool] = Field(default=None, ge=1, validation_alias=AliasChoices("id_producto", "idProducto"))
     codigo_barras: Optional[str] = Field(default=None, max_length=100, validation_alias=AliasChoices("codigo_barras", "codigoBarras", "codigo"))
-    cantidad_delta: Optional[int] = Field(default=None, ge=-100000, le=100000, validation_alias=AliasChoices("cantidad_delta", "cantidadDelta", "delta"))
-    nuevo_stock: Optional[int] = Field(default=None, ge=0, le=1000000, validation_alias=AliasChoices("nuevo_stock", "nuevoStock", "stock_nuevo", "stockNuevo"))
+    cantidad_delta: Optional[IntSinBool] = Field(default=None, ge=-100000, le=100000, validation_alias=AliasChoices("cantidad_delta", "cantidadDelta", "delta"))
+    nuevo_stock: Optional[IntSinBool] = Field(default=None, ge=0, le=1000000, validation_alias=AliasChoices("nuevo_stock", "nuevoStock", "stock_nuevo", "stockNuevo"))
     motivo: str = Field(..., min_length=3, max_length=500)
     id_operacion: Optional[str] = Field(default=None, min_length=1, max_length=100, validation_alias=AliasChoices("id_operacion", "idOperacion"))
 
@@ -317,12 +330,12 @@ class ReservaRepuestoCreate(BaseModel):
     """Reserva individual de un repuesto para una orden (Proceso 6 / Inv-4)."""
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
-    id_registro: int = Field(..., validation_alias=AliasChoices("id_registro", "idRegistro"))
-    id_producto: int = Field(..., validation_alias=AliasChoices("id_producto", "idProducto"))
-    cantidad: int = Field(default=1, ge=1, le=100000)
-    id_presupuesto: Optional[int] = Field(default=None, validation_alias=AliasChoices("id_presupuesto", "idPresupuesto"))
-    id_item_presupuesto: Optional[int] = Field(default=None, validation_alias=AliasChoices("id_item_presupuesto", "idItemPresupuesto"))
-    id_usuario: Optional[int] = Field(default=None, validation_alias=AliasChoices("id_usuario", "idUsuario"))
+    id_registro: IntSinBool = Field(..., validation_alias=AliasChoices("id_registro", "idRegistro"))
+    id_producto: IntSinBool = Field(..., validation_alias=AliasChoices("id_producto", "idProducto"))
+    cantidad: IntSinBool = Field(default=1, ge=1, le=100000)
+    id_presupuesto: Optional[IntSinBool] = Field(default=None, validation_alias=AliasChoices("id_presupuesto", "idPresupuesto"))
+    id_item_presupuesto: Optional[IntSinBool] = Field(default=None, validation_alias=AliasChoices("id_item_presupuesto", "idItemPresupuesto"))
+    id_usuario: Optional[IntSinBool] = Field(default=None, validation_alias=AliasChoices("id_usuario", "idUsuario"))
     id_operacion: Optional[str] = Field(default=None, min_length=1, max_length=100, validation_alias=AliasChoices("id_operacion", "idOperacion"))
 
 
@@ -330,16 +343,16 @@ class ReservaPresupuestoRequest(BaseModel):
     """Reserva todos los repuestos aprobados de un presupuesto para la orden (Proceso 6)."""
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
-    id_presupuesto: int = Field(..., validation_alias=AliasChoices("id_presupuesto", "idPresupuesto"))
-    id_registro: Optional[int] = Field(default=None, validation_alias=AliasChoices("id_registro", "idRegistro"))
-    id_usuario: Optional[int] = Field(default=None, validation_alias=AliasChoices("id_usuario", "idUsuario"))
+    id_presupuesto: IntSinBool = Field(..., validation_alias=AliasChoices("id_presupuesto", "idPresupuesto"))
+    id_registro: Optional[IntSinBool] = Field(default=None, validation_alias=AliasChoices("id_registro", "idRegistro"))
+    id_usuario: Optional[IntSinBool] = Field(default=None, validation_alias=AliasChoices("id_usuario", "idUsuario"))
 
 
 class AsignarMecanicoRequest(BaseModel):
     """Asignación de mecánico a la orden de trabajo (Proceso 6 / HU-16)."""
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
-    id_mecanico: int = Field(..., validation_alias=AliasChoices("id_mecanico", "idMecanico", "id_encargado", "idEncargado"))
+    id_mecanico: IntSinBool = Field(..., validation_alias=AliasChoices("id_mecanico", "idMecanico", "id_encargado", "idEncargado"))
     rol_orden: str = Field(default="PRINCIPAL", validation_alias=AliasChoices("rol_orden", "rolOrden"))
     observaciones: Optional[str] = None
     fecha_entrega_estimada: Optional[str] = Field(default=None, validation_alias=AliasChoices("fecha_entrega_estimada", "fechaEntregaEstimada"))
@@ -350,4 +363,4 @@ class LiberarReservaRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     motivo: Optional[str] = None
-    id_usuario: Optional[int] = Field(default=None, validation_alias=AliasChoices("id_usuario", "idUsuario"))
+    id_usuario: Optional[IntSinBool] = Field(default=None, validation_alias=AliasChoices("id_usuario", "idUsuario"))

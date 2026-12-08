@@ -5,36 +5,37 @@ from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.validaciones_ec import FloatSinBool, IntSinBool
 from app.core.exceptions import EntityNotFoundError
 from app.modules.rutas.models import Ruta
 
 
 class RutaCreate(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore", str_strip_whitespace=True)
 
-    id_usuario: int = Field(..., validation_alias=AliasChoices("id_usuario", "idUsuario"))
-    nombre_ruta: str = Field(..., validation_alias=AliasChoices("nombre_ruta", "nombreRuta"))
+    id_usuario: IntSinBool = Field(..., ge=1, validation_alias=AliasChoices("id_usuario", "idUsuario"))
+    nombre_ruta: str = Field(..., min_length=1, max_length=150, validation_alias=AliasChoices("nombre_ruta", "nombreRuta"))
     descripcion: Optional[str] = None
-    origen_lat: float = Field(default=0.0, validation_alias=AliasChoices("origen_lat", "origenLat"))
-    origen_lng: float = Field(default=0.0, validation_alias=AliasChoices("origen_lng", "origenLng"))
-    destino_lat: float = Field(default=0.0, validation_alias=AliasChoices("destino_lat", "destinoLat"))
-    destino_lng: float = Field(default=0.0, validation_alias=AliasChoices("destino_lng", "destinoLng"))
-    distancia_km: float = Field(default=0.0, validation_alias=AliasChoices("distancia_km", "distanciaKm"))
-    duracion_minutos: int = Field(default=0, validation_alias=AliasChoices("duracion_minutos", "duracionMinutos"))
+    origen_lat: FloatSinBool = Field(default=0.0, ge=-90, le=90, allow_inf_nan=False, validation_alias=AliasChoices("origen_lat", "origenLat"))
+    origen_lng: FloatSinBool = Field(default=0.0, ge=-180, le=180, allow_inf_nan=False, validation_alias=AliasChoices("origen_lng", "origenLng"))
+    destino_lat: FloatSinBool = Field(default=0.0, ge=-90, le=90, allow_inf_nan=False, validation_alias=AliasChoices("destino_lat", "destinoLat"))
+    destino_lng: FloatSinBool = Field(default=0.0, ge=-180, le=180, allow_inf_nan=False, validation_alias=AliasChoices("destino_lng", "destinoLng"))
+    distancia_km: FloatSinBool = Field(default=0.0, ge=0, allow_inf_nan=False, validation_alias=AliasChoices("distancia_km", "distanciaKm"))
+    duracion_minutos: IntSinBool = Field(default=0, ge=0, validation_alias=AliasChoices("duracion_minutos", "duracionMinutos"))
 
 
 class RutaUpdate(BaseModel):
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+    model_config = ConfigDict(populate_by_name=True, extra="ignore", str_strip_whitespace=True)
 
-    id_usuario: Optional[int] = Field(default=None, validation_alias=AliasChoices("id_usuario", "idUsuario"))
-    nombre_ruta: Optional[str] = Field(default=None, validation_alias=AliasChoices("nombre_ruta", "nombreRuta"))
+    id_usuario: Optional[IntSinBool] = Field(default=None, ge=1, validation_alias=AliasChoices("id_usuario", "idUsuario"))
+    nombre_ruta: Optional[str] = Field(default=None, min_length=1, max_length=150, validation_alias=AliasChoices("nombre_ruta", "nombreRuta"))
     descripcion: Optional[str] = None
-    origen_lat: Optional[float] = Field(default=None, validation_alias=AliasChoices("origen_lat", "origenLat"))
-    origen_lng: Optional[float] = Field(default=None, validation_alias=AliasChoices("origen_lng", "origenLng"))
-    destino_lat: Optional[float] = Field(default=None, validation_alias=AliasChoices("destino_lat", "destinoLat"))
-    destino_lng: Optional[float] = Field(default=None, validation_alias=AliasChoices("destino_lng", "destinoLng"))
-    distancia_km: Optional[float] = Field(default=None, validation_alias=AliasChoices("distancia_km", "distanciaKm"))
-    duracion_minutos: Optional[int] = Field(default=None, validation_alias=AliasChoices("duracion_minutos", "duracionMinutos"))
+    origen_lat: Optional[FloatSinBool] = Field(default=None, ge=-90, le=90, allow_inf_nan=False, validation_alias=AliasChoices("origen_lat", "origenLat"))
+    origen_lng: Optional[FloatSinBool] = Field(default=None, ge=-180, le=180, allow_inf_nan=False, validation_alias=AliasChoices("origen_lng", "origenLng"))
+    destino_lat: Optional[FloatSinBool] = Field(default=None, ge=-90, le=90, allow_inf_nan=False, validation_alias=AliasChoices("destino_lat", "destinoLat"))
+    destino_lng: Optional[FloatSinBool] = Field(default=None, ge=-180, le=180, allow_inf_nan=False, validation_alias=AliasChoices("destino_lng", "destinoLng"))
+    distancia_km: Optional[FloatSinBool] = Field(default=None, ge=0, allow_inf_nan=False, validation_alias=AliasChoices("distancia_km", "distanciaKm"))
+    duracion_minutos: Optional[IntSinBool] = Field(default=None, ge=0, validation_alias=AliasChoices("duracion_minutos", "duracionMinutos"))
 
 
 rutas_router = APIRouter(prefix="/api/rutas", tags=["Rutas GPS"])

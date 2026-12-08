@@ -22,6 +22,8 @@ def hash_password(password: str) -> str:
     """Genera un hash BCrypt seguro para la contraseña."""
     if not password:
         raise ValueError("La contraseña no puede estar vacía")
+    if len(password.encode("utf-8")) > 72:
+        raise ValueError("La contraseña no puede superar 72 bytes UTF-8")
     salt = bcrypt.gensalt()
     return bcrypt.hashpw(password.encode("utf-8"), salt).decode("utf-8")
 
@@ -32,13 +34,15 @@ def verify_password(plain_password: str, hashed_password: Optional[str]) -> bool
         return False
     if not hashed_password:
         return False
+    if not is_bcrypt_hash(hashed_password) or len(plain_password.encode("utf-8")) > 72:
+        return False
     try:
         return bcrypt.checkpw(
             plain_password.encode("utf-8"),
             hashed_password.encode("utf-8"),
         )
-    except Exception:
-        return plain_password == hashed_password
+    except (ValueError, TypeError):
+        return False
 
 
 def create_access_token(

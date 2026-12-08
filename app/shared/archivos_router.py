@@ -24,7 +24,7 @@ def _verificar_acceso_recurso(db: Session, ruta_relativa: str) -> None:
         return
 
     # Evidencias privadas de taller / comprobantes / facturas de proveedor
-    if carpeta in ("facturas_proveedores",):
+    if carpeta in ("facturas_proveedores", "compras_proveedores"):
         if "MECANICO" in actor.roles and "inventario_entradas" in actor.permisos:
             return
         raise HTTPException(status_code=403, detail="No tiene permisos para ver comprobantes de proveedor")

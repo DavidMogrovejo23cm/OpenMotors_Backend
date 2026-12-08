@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func
 
 from app.core.exceptions import EntityNotFoundError, BusinessValidationError, ConflictError, PermissionDeniedError
-from app.core.security import hash_password, verify_password, is_bcrypt_hash, create_access_token
+from app.core.security import hash_password, verify_password, create_access_token
 from app.modules.usuarios.models import Usuario, RecuperacionContrasena, TokenRevocado
 from app.modules.roles.models import Rol, UsuarioRol
 from app.modules.sistema.auditoria import registrar_auditoria
@@ -79,7 +79,7 @@ class UsuarioService:
         return usuario
 
     @staticmethod
-    def registrar(db: Session, payload: Any, asignar_rol_cliente: bool = True) -> Usuario:
+    def registrar(db: Session, payload: Any, asignar_rol_cliente: bool = True, *, confirmar: bool = True) -> Usuario:
         correo_norm = (payload.correo or "").strip().lower()
         nombre_limpio = (payload.nombre_completo or "").strip()
         username_raw = (payload.nombre_usuario or "").strip()
@@ -108,7 +108,7 @@ class UsuarioService:
         raw_pwd = payload.contrasena
         if not raw_pwd or len(raw_pwd) < 8:
             raise BusinessValidationError("La contraseña debe tener al menos 8 caracteres")
-        pwd_hash = raw_pwd if is_bcrypt_hash(raw_pwd) else hash_password(raw_pwd)
+        pwd_hash = hash_password(raw_pwd)
 
         nuevo = Usuario(
             nombre_completo=nombre_limpio,
@@ -128,7 +128,7 @@ class UsuarioService:
         )
         nuevo.ensure_defaults()
         db.add(nuevo)
-        db.commit()
+        db.flush()
         db.refresh(nuevo)
 
         # Mejora sobre el backend Java original: asignar automáticamente el rol CLIENTE (id_rol=2)
@@ -150,16 +150,22 @@ class UsuarioService:
                         fecha_creacion=datetime.now(),
                     )
                     db.add(rel)
-                    db.commit()
+                    db.flush()
                     db.refresh(nuevo)
 
+        if not confirmar:
+            return nuevo
+        db.commit()
+        UsuarioService.enviar_bienvenida(nuevo)
+        return nuevo
+
+    @staticmethod
+    def enviar_bienvenida(usuario: Usuario) -> None:
         # Intentar enviar correo de bienvenida sin bloquear el registro
         try:
-            email_service.enviar_correo_bienvenida(nuevo.correo, nuevo.nombre_completo, nuevo.nombre_usuario)
+            email_service.enviar_correo_bienvenida(usuario.correo, usuario.nombre_completo, usuario.nombre_usuario)
         except Exception as exc:
-            logger.warning(f"No se pudo enviar correo de bienvenida a {nuevo.correo}: {exc}")
-
-        return nuevo
+            logger.warning("No se pudo enviar correo de bienvenida: %s", type(exc).__name__)
 
     @staticmethod
     def actualizar(
@@ -196,7 +202,7 @@ class UsuarioService:
 
         if payload.contrasena is not None and payload.contrasena.strip():
             raw_pwd = payload.contrasena.strip()
-            usuario.contrasena = raw_pwd if is_bcrypt_hash(raw_pwd) else hash_password(raw_pwd)
+            usuario.contrasena = hash_password(raw_pwd)
             # P0-09: Todo cambio de contraseña invalida tokens previos emitidos
             usuario.token_version = int(usuario.token_version or 1) + 1
 
@@ -344,11 +350,6 @@ class UsuarioService:
         tiene_rol_activo = any(link.estado == 1 and link.rol is not None for link in (usuario.roles or []))
         if not tiene_rol_activo:
             raise PermissionDeniedError("Tu cuenta no tiene roles activos asignados. Contacta al administrador.")
-        # Si estaba en texto plano, migrar automáticamente a BCrypt.
-        if not is_bcrypt_hash(usuario.contrasena):
-            usuario.contrasena = hash_password(contrasena)
-            db.commit()
-
         usuario.ensure_defaults()
         db.commit()
         db.refresh(usuario)
@@ -446,7 +447,7 @@ class UsuarioService:
         actor_id: int,
     ) -> Dict[str, Any]:
         usuario = UsuarioService.obtener_por_id(db, id_usuario)
-        pwd = (nueva_contrasena or "").strip() or secrets.token_urlsafe(9)
+        pwd = (nueva_contrasena or "").strip() or f"Tmp9a{secrets.token_urlsafe(9)}"
         if len(pwd) < 6:
             raise BusinessValidationError("La contraseña debe tener al menos 6 caracteres")
         usuario.contrasena = hash_password(pwd)

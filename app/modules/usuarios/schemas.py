@@ -11,7 +11,6 @@ from app.core.validaciones_ec import (
 )
 
 _USERNAME_RE = re.compile(r"^[a-zA-Z0-9._-]{3,30}$")
-_BCRYPT_RE = re.compile(r"^\$2[aby]\$\d{2}\$.{53}$")
 
 
 def _validar_texto_no_vacio(v: Optional[str], campo: str) -> Optional[str]:
@@ -44,8 +43,8 @@ def _validar_username_opcional(v: Optional[str]) -> Optional[str]:
 def _validar_contrasena_fuerte(v: Optional[str]) -> Optional[str]:
     if v is None:
         return None
-    if _BCRYPT_RE.match(v):
-        return v
+    if len(v.encode("utf-8")) > 72:
+        raise ValueError("La contraseña no puede superar 72 bytes UTF-8")
     if any(ch.isspace() for ch in v):
         raise ValueError("La contraseña no debe contener espacios en blanco")
     if len(v) < 8:

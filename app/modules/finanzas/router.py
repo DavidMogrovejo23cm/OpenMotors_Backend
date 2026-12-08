@@ -8,8 +8,9 @@ from sqlalchemy.orm import Session
 from app.core.authorization import CurrentUser, require_roles
 from app.core.database import get_db
 from app.core.exceptions import BusinessValidationError, EntityNotFoundError
+from app.core.validaciones_ec import FloatSinBool, IntSinBool
 from app.modules.finanzas.models import PagoEmpleado
-from app.modules.finanzas.service import FinanzasService, CajaService, _parse_date_range
+from app.modules.finanzas.service import FinanzasService, CajaService, _parse_date_range, _parse_money
 from app.modules.sistema.auditoria import registrar_auditoria
 from app.modules.usuarios.models import Usuario
 
@@ -17,11 +18,11 @@ from app.modules.usuarios.models import Usuario
 class PagoEmpleadoCreate(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore", str_strip_whitespace=True)
 
-    id_empleado: int = Field(..., ge=0, validation_alias=AliasChoices("id_empleado", "idEmpleado"))
+    id_empleado: IntSinBool = Field(..., ge=0, validation_alias=AliasChoices("id_empleado", "idEmpleado"))
     fecha: Optional[str] = None
-    concepto: str = Field(..., min_length=1)
-    categoria: Optional[str] = None
-    monto: float = Field(..., gt=0, allow_inf_nan=False)
+    concepto: str = Field(..., min_length=1, max_length=255)
+    categoria: Optional[str] = Field(default=None, max_length=100)
+    monto: FloatSinBool = Field(..., gt=0, allow_inf_nan=False)
     notas: Optional[str] = None
     periodo_cubierto: Optional[str] = Field(default=None, max_length=100, validation_alias=AliasChoices("periodo_cubierto", "periodoCubierto"))
     periodo_inicio: Optional[str] = Field(default=None, max_length=20, validation_alias=AliasChoices("periodo_inicio", "periodoInicio"))
@@ -43,7 +44,7 @@ class CategoriaMovimientoCreate(BaseModel):
 class CajaAperturaRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
-    monto_inicial: float = Field(default=0.0, ge=0.0, allow_inf_nan=False, validation_alias=AliasChoices("monto_inicial", "montoInicial"))
+    monto_inicial: FloatSinBool = Field(default=0.0, ge=0.0, allow_inf_nan=False, validation_alias=AliasChoices("monto_inicial", "montoInicial"))
     observaciones: Optional[str] = None
 
 
@@ -51,7 +52,7 @@ class CajaMovimientoCreate(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore", str_strip_whitespace=True)
 
     tipo: str  # INGRESO | RETIRO
-    monto: float = Field(..., gt=0.0, allow_inf_nan=False)
+    monto: FloatSinBool = Field(..., gt=0.0, allow_inf_nan=False)
     motivo: str = Field(..., min_length=3, max_length=255)
     referencia: Optional[str] = Field(default=None, max_length=100)
     observaciones: Optional[str] = Field(default=None, max_length=500)
@@ -60,7 +61,7 @@ class CajaMovimientoCreate(BaseModel):
 class CajaCierreRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
-    monto_fisico_contado: float = Field(..., ge=0.0, allow_inf_nan=False, validation_alias=AliasChoices("monto_fisico_contado", "montoFisicoContado"))
+    monto_fisico_contado: FloatSinBool = Field(..., ge=0.0, allow_inf_nan=False, validation_alias=AliasChoices("monto_fisico_contado", "montoFisicoContado"))
     observaciones: Optional[str] = None
 
 
@@ -167,12 +168,14 @@ def registrar_pago(
         else:
             periodo_txt = (p_inicio or p_fin).isoformat()
 
+    monto_validado = _parse_money(payload.monto, allow_zero=False)
+
     nuevo = PagoEmpleado(
         id_empleado=payload.id_empleado,
         fecha=fecha_parsed,
         concepto=payload.concepto.strip(),
         categoria=categoria_validada,
-        monto=float(payload.monto),
+        monto=monto_validado,
         notas=payload.notas,
         periodo_cubierto=periodo_txt,
         periodo_inicio=p_inicio,

@@ -44,7 +44,7 @@ class VehiculoService:
         )
 
     @staticmethod
-    def crear(db: Session, payload: Any) -> Vehiculo:
+    def crear(db: Session, payload: Any, *, confirmar: bool = True) -> Vehiculo:
         placa_norm = (payload.placa or "").strip().upper()
         if not placa_norm:
             raise BusinessValidationError("La placa es obligatoria")
@@ -77,12 +77,13 @@ class VehiculoService:
             ruta_imagen_vehiculo=payload.ruta_imagen_vehiculo,
         )
         db.add(nueva)
-        db.commit()
+        db.flush()
         db.refresh(nueva)
 
         # Inicializar mantenimientos preventivos con el kilometraje actual de ingreso
         AlertaMantenimientoService.inicializar_mantenimientos_vehiculo(
-            db, nueva.id_vehiculo, nueva.cilindraje or 1600, nueva.kilometraje or 0
+            db, nueva.id_vehiculo, nueva.cilindraje or 1600, nueva.kilometraje or 0,
+            confirmar=confirmar,
         )
         return nueva
 

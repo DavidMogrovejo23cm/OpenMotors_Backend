@@ -1,4 +1,5 @@
 """Política de acciones del API. Las rutas nuevas quedan denegadas por defecto."""
+from json import JSONDecodeError
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 from app.core.database import get_db
@@ -44,7 +45,10 @@ async def authorize_request(request: Request, db: Session = Depends(get_db)):
     customer = not mechanic and "CLIENTE" in actor.roles
     permission = lambda key: mechanic and key in actor.permisos
     content_type = request.headers.get("content-type", "")
-    body = await request.json() if "application/json" in content_type and (await request.body()).strip() else {}
+    try:
+        body = await request.json() if "application/json" in content_type and (await request.body()).strip() else {}
+    except (JSONDecodeError, UnicodeDecodeError):
+        raise HTTPException(400, "El cuerpo de la solicitud debe ser JSON válido")
     if not isinstance(body, dict):
         body = {}
     allowed = name in TECH_READ or name in PERSONAL
@@ -74,10 +78,27 @@ async def authorize_request(request: Request, db: Session = Depends(get_db)):
     def value(key):
         camel = key.split('_')[0] + ''.join(p.title() for p in key.split('_')[1:])
         return body.get(key, body.get(camel, body.get("id_carro", body.get("idCarro")) if key == "id_vehiculo" else None))
+    for key in ("id_usuario", "id_cliente", "id_encargado", "id_mecanico", "id_revisor"):
+        identifier = request.path_params.get(key, value(key))
+        if identifier is not None and (
+            isinstance(identifier, bool) or not (
+                isinstance(identifier, int) or
+                (isinstance(identifier, str) and identifier.isascii() and identifier.isdecimal())
+            ) or not 0 < int(identifier) <= 2_147_483_647
+        ):
+            raise HTTPException(400, f"El campo {key} debe ser un entero positivo válido")
     resolved = {}
     for key, (model, pk) in resources.items():
         identifier = request.path_params.get(key, value(key))
         if identifier is not None:
+            if isinstance(identifier, bool) or not (
+                isinstance(identifier, int) or
+                (isinstance(identifier, str) and identifier.isascii() and identifier.isdecimal())
+            ):
+                raise HTTPException(400, f"El campo {key} debe ser un entero positivo")
+            identifier = int(identifier)
+            if identifier <= 0 or identifier > 2_147_483_647:
+                raise HTTPException(400, f"El campo {key} debe ser un entero positivo válido")
             obj = scoped_query(db, model).filter(getattr(model, pk) == identifier).first()
             if obj is None:
                 raise HTTPException(404, "Registro no disponible")

@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.exceptions import BusinessValidationError, EntityNotFoundError
 from app.modules.combustible.models import CargaCombustible, AppConfig
 from app.modules.combustible.schemas import CargaCombustibleCreate, PrecioCombustibleUpdate
 from app.modules.vehiculos.models import Vehiculo
@@ -65,6 +66,8 @@ def actualizar_precio_combustible(
     tipo: str, payload: PrecioCombustibleUpdate, db: Session = Depends(get_db)
 ) -> Dict[str, Any]:
     tipo_norm = tipo.strip().lower()
+    if tipo_norm not in ("extra", "super"):
+        raise BusinessValidationError("El tipo de combustible debe ser extra o super")
     clave = "precio_super" if tipo_norm == "super" else "precio_extra"
     _guardar_precio(db, clave, payload.precio)
     return {"tipo": tipo_norm, "precio": payload.precio}
@@ -73,14 +76,11 @@ def actualizar_precio_combustible(
 @combustible_router.post("", status_code=status.HTTP_201_CREATED)
 @combustible_router.post("/", status_code=status.HTTP_201_CREATED, include_in_schema=False)
 def registrar_carga_combustible(payload: CargaCombustibleCreate, db: Session = Depends(get_db)):
-    fecha_parsed = date.today()
-    if payload.fecha:
-        try:
-            fecha_parsed = date.fromisoformat(payload.fecha[:10])
-        except Exception:
-            fecha_parsed = date.today()
+    fecha_parsed = payload.fecha or date.today()
 
     vehiculo = scoped_query(db, Vehiculo).filter(Vehiculo.id_vehiculo == payload.id_vehiculo).first()
+    if not vehiculo:
+        raise EntityNotFoundError("Vehículo", payload.id_vehiculo)
     placa_final = payload.placa or (vehiculo.placa if vehiculo else "")
 
     nueva = CargaCombustible(
@@ -90,7 +90,7 @@ def registrar_carga_combustible(payload: CargaCombustibleCreate, db: Session = D
         litros=float(payload.litros),
         costo_total=float(payload.costo_total),
         km_actual=int(payload.km_actual),
-        km_anterior=int(payload.km_anterior or (vehiculo.kilometraje if vehiculo and vehiculo.kilometraje else 0)),
+        km_anterior=int(payload.km_anterior if payload.km_anterior is not None else (vehiculo.kilometraje or 0)),
         notas=payload.notas,
     )
     db.add(nueva)

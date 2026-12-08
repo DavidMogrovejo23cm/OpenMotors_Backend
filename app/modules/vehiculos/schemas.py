@@ -3,7 +3,7 @@ from datetime import date
 from typing import Optional
 from pydantic import BaseModel, ConfigDict, Field, AliasChoices, field_validator
 
-from app.core.validaciones_ec import validar_color_vehiculo, validar_vin_vehiculo
+from app.core.validaciones_ec import IntSinBool, validar_color_vehiculo, validar_vin_vehiculo
 
 _PLACA_RE = re.compile(r"^[A-Z0-9-]{5,10}$")
 
@@ -45,7 +45,7 @@ class VehiculoCreate(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     placa: str = Field(..., min_length=5, max_length=10)
-    anio: int = Field(default=2024, ge=1950, le=2100)
+    anio: IntSinBool = Field(default=2024, ge=1950, le=2100)
     marca: str = Field(..., min_length=2, max_length=100)
     modelo: str = Field(..., min_length=1, max_length=100)
     nombre_vehiculo: Optional[str] = Field(
@@ -58,11 +58,11 @@ class VehiculoCreate(BaseModel):
         max_length=100,
         validation_alias=AliasChoices("tipo_vehiculo", "tipoVehiculo", "tipo_carro", "tipoCarro"),
     )
-    kilometraje: Optional[int] = Field(default=0, ge=0, le=5_000_000)
-    cilindraje: Optional[int] = Field(default=1600, ge=0, le=20000)
+    kilometraje: Optional[IntSinBool] = Field(default=0, ge=0, le=5_000_000)
+    cilindraje: Optional[IntSinBool] = Field(default=1600, ge=0, le=20000)
     color: Optional[str] = Field(default=None, max_length=60)
     vin: Optional[str] = Field(default=None, max_length=50)
-    id_usuario: int = Field(
+    id_usuario: IntSinBool = Field(
         ...,
         ge=1,
         validation_alias=AliasChoices("id_usuario", "idUsuario"),
@@ -109,7 +109,7 @@ class VehiculoUpdate(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     placa: Optional[str] = None
-    anio: Optional[int] = Field(default=None, ge=1950, le=2100)
+    anio: Optional[IntSinBool] = Field(default=None, ge=1950, le=2100)
     marca: Optional[str] = None
     modelo: Optional[str] = None
     nombre_vehiculo: Optional[str] = Field(
@@ -122,8 +122,8 @@ class VehiculoUpdate(BaseModel):
         max_length=100,
         validation_alias=AliasChoices("tipo_vehiculo", "tipoVehiculo", "tipo_carro", "tipoCarro"),
     )
-    kilometraje: Optional[int] = Field(default=None, ge=0, le=5_000_000)
-    cilindraje: Optional[int] = Field(default=None, ge=0, le=20000)
+    kilometraje: Optional[IntSinBool] = Field(default=None, ge=0, le=5_000_000)
+    cilindraje: Optional[IntSinBool] = Field(default=None, ge=0, le=20000)
     color: Optional[str] = Field(default=None, max_length=60)
     vin: Optional[str] = Field(default=None, max_length=50)
     confirmar_retroceso_km: Optional[bool] = Field(
@@ -135,7 +135,7 @@ class VehiculoUpdate(BaseModel):
         max_length=300,
         validation_alias=AliasChoices("motivo_retroceso_km", "motivoRetrocesoKm"),
     )
-    id_usuario: Optional[int] = Field(
+    id_usuario: Optional[IntSinBool] = Field(
         default=None,
         ge=1,
         validation_alias=AliasChoices("id_usuario", "idUsuario"),

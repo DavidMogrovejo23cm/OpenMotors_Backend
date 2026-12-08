@@ -845,6 +845,8 @@ class KardexService:
 
     @staticmethod
     def exportar_movimientos_csv(db: Session, **filtros) -> str:
+        from app.core.validaciones_ec import sanitizar_celda_csv
+
         items, _ = KardexService.listar_movimientos(db, limit=10000, offset=0, **filtros)
         buf = io.StringIO()
         writer = csv.writer(buf)
@@ -855,11 +857,20 @@ class KardexService:
         ])
         for m in items:
             writer.writerow([
-                m["id_movimiento"], m["fecha"], m["tipo_movimiento"], m["origen"],
-                m["producto_nombre"] or "", m["codigo_personal"] or "", m["codigo_escaneado"] or "",
-                m["cantidad"], m["stock_anterior"], m["stock_nuevo"],
-                m["id_registro"] or "", m["nombre_usuario"] or "",
-                m["numero_factura_proveedor"] or "", m["motivo"] or "",
+                m["id_movimiento"],
+                sanitizar_celda_csv(m["fecha"]),
+                sanitizar_celda_csv(m["tipo_movimiento"]),
+                sanitizar_celda_csv(m["origen"]),
+                sanitizar_celda_csv(m["producto_nombre"] or ""),
+                sanitizar_celda_csv(m["codigo_personal"] or ""),
+                sanitizar_celda_csv(m["codigo_escaneado"] or ""),
+                m["cantidad"],
+                m["stock_anterior"],
+                m["stock_nuevo"],
+                m["id_registro"] or "",
+                sanitizar_celda_csv(m["nombre_usuario"] or ""),
+                sanitizar_celda_csv(m["numero_factura_proveedor"] or ""),
+                sanitizar_celda_csv(m["motivo"] or ""),
             ])
         return buf.getvalue()
 

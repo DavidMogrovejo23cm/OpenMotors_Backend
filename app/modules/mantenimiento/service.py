@@ -119,7 +119,7 @@ class AlertaMantenimientoService:
         return params
 
     @staticmethod
-    def inicializar_mantenimientos_vehiculo(db: Session, id_vehiculo: int, cc: int, km_actual: int) -> None:
+    def inicializar_mantenimientos_vehiculo(db: Session, id_vehiculo: int, cc: int, km_actual: int, *, confirmar: bool = True) -> None:
         params = AlertaMantenimientoService.obtener_parametros_para_cc(db, cc)
         for p in params:
             existe = (
@@ -139,7 +139,10 @@ class AlertaMantenimientoService:
                         fecha=datetime.now(),
                     )
                 )
-        db.commit()
+        if confirmar:
+            db.commit()
+        else:
+            db.flush()
 
     @staticmethod
     def calcular_estado(db: Session, vehiculo: Any) -> List[Dict[str, Any]]:

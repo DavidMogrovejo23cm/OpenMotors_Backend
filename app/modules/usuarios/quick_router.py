@@ -2,10 +2,11 @@ from app.core.access_scope import scoped_query
 import secrets
 from typing import Optional
 from fastapi import APIRouter, Depends, status
-from pydantic import BaseModel, ConfigDict, Field, AliasChoices, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, AliasChoices, ValidationError, model_validator
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.validaciones_ec import IntSinBool
 from app.core.exceptions import BusinessValidationError, ConflictError
 from app.modules.usuarios.models import Usuario
 from app.modules.usuarios.schemas import UsuarioCreate
@@ -27,9 +28,26 @@ class QuickAccountCreate(BaseModel):
     placa: str
     marca: str
     modelo: str
-    anio: int = 2024
-    kilometraje: Optional[int] = 0
-    cilindraje: Optional[int] = 1600
+    anio: IntSinBool = 2024
+    kilometraje: Optional[IntSinBool] = 0
+    cilindraje: Optional[IntSinBool] = 1600
+
+    @model_validator(mode="after")
+    def validar_datos_completos(self):
+        # Validar ambos registros antes de realizar cualquier escritura.
+        cliente = UsuarioCreate(
+            nombre_completo=self.nombre_completo, correo=self.correo,
+            telefono=self.telefono, cedula=self.cedula, contrasena="ValidacionInterna123!",
+        )
+        vehiculo = VehiculoCreate(
+            placa=self.placa, marca=self.marca, modelo=self.modelo, anio=self.anio,
+            kilometraje=self.kilometraje, cilindraje=self.cilindraje, id_usuario=1,
+        )
+        for campo in ("nombre_completo", "correo", "telefono", "cedula"):
+            setattr(self, campo, getattr(cliente, campo))
+        for campo in ("placa", "marca", "modelo", "anio", "kilometraje", "cilindraje"):
+            setattr(self, campo, getattr(vehiculo, campo))
+        return self
 
 
 @quick_accounts_router.post("/create", status_code=status.HTTP_201_CREATED)
@@ -53,7 +71,8 @@ def crear_cuenta_rapida(payload: QuickAccountCreate, db: Session = Depends(get_d
     if vehiculo and (not usuario or vehiculo.id_usuario != usuario.id_usuario):
         raise ConflictError("La placa ya está asociada a otro propietario; revise los datos del cliente")
 
-    if not usuario:
+    usuario_nuevo = usuario is None
+    if usuario_nuevo:
         username_candidato = UsuarioService.generar_nombre_usuario_unico(db, payload.nombre_completo)
         contrasena_temporal = f"Om9a{secrets.token_hex(6)}!"
 
@@ -72,7 +91,7 @@ def crear_cuenta_rapida(payload: QuickAccountCreate, db: Session = Depends(get_d
         except ValidationError as exc:
             primer_error = exc.errors()[0].get("msg", "Datos del cliente inválidos") if exc.errors() else "Datos del cliente inválidos"
             raise BusinessValidationError(primer_error.replace("Value error, ", ""))
-        usuario = UsuarioService.registrar(db, nuevo_user_data, asignar_rol_cliente=True)
+        usuario = UsuarioService.registrar(db, nuevo_user_data, asignar_rol_cliente=True, confirmar=False)
 
     # Buscar o crear vehículo
     if not vehiculo:
@@ -83,15 +102,18 @@ def crear_cuenta_rapida(payload: QuickAccountCreate, db: Session = Depends(get_d
                 modelo=payload.modelo,
                 anio=payload.anio,
                 kilometraje=payload.kilometraje or 0,
-                cilindraje=payload.cilindraje or 1600,
+                cilindraje=payload.cilindraje if payload.cilindraje is not None else 1600,
                 id_usuario=usuario.id_usuario,
                 nombre_vehiculo=f"{payload.marca} {payload.modelo}",
             )
         except ValidationError as exc:
             primer_error = exc.errors()[0].get("msg", "Datos del vehículo inválidos") if exc.errors() else "Datos del vehículo inválidos"
             raise BusinessValidationError(primer_error.replace("Value error, ", ""))
-        vehiculo = VehiculoService.crear(db, vehiculo_in)
+        vehiculo = VehiculoService.crear(db, vehiculo_in, confirmar=False)
 
+    db.commit()
+    if usuario_nuevo:
+        UsuarioService.enviar_bienvenida(usuario)
     v_dict = vehiculo.to_dict()
     return {
         "usuario": usuario.to_dict(include_roles=True),

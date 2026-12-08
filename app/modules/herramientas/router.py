@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func
 from app.core.database import get_db
 from app.core.exceptions import ConflictError, EntityNotFoundError
+from app.core.validaciones_ec import IntSinBool
 from app.modules.herramientas.models import Herramienta
 from app.modules.sistema.auditoria import registrar_auditoria
 
@@ -29,7 +30,7 @@ class HerramientaInput(BaseModel):
     categoria: Optional[str] = Field(default="GENERAL", max_length=80)
     marca: Optional[str] = Field(default=None, max_length=100)
     numero_serie: Optional[str] = Field(default=None, max_length=100)
-    cantidad: int = Field(default=1, ge=1)
+    cantidad: IntSinBool = Field(default=1, ge=1)
     estado: ESTADOS_HERRAMIENTA = "OPERATIVA"
     ubicacion: Optional[str] = Field(default=None, max_length=150)
     fecha_adquisicion: Optional[date] = None
