@@ -1,5 +1,5 @@
 from typing import Optional, List, Literal
-from pydantic import BaseModel, ConfigDict, Field, AliasChoices, field_validator
+from pydantic import BaseModel, ConfigDict, Field, AliasChoices, field_validator, model_validator
 
 from app.core.validaciones_ec import (
     FloatSinBool,
@@ -289,7 +289,20 @@ class DetalleOrdenItemInput(BaseModel):
     id_producto: Optional[IntSinBool] = Field(default=None, validation_alias=AliasChoices("id_producto", "idProducto"))
     descripcion: str = Field(..., min_length=1)
     cantidad: IntSinBool = Field(default=1, ge=1)
-    precio_unitario: FloatSinBool = Field(default=0.0, ge=0.0, allow_inf_nan=False, validation_alias=AliasChoices("precio_unitario", "precioUnitario"))
+    precio_unitario: FloatSinBool = Field(default=0.0, allow_inf_nan=False, validation_alias=AliasChoices("precio_unitario", "precioUnitario"))
+
+    @model_validator(mode="after")
+    def _validar_precio_descuento(self) -> "DetalleOrdenItemInput":
+        desc = self.descripcion.strip()
+        es_descuento = desc.upper().startswith("[DESC")
+        if es_descuento:
+            if self.id_producto is not None:
+                raise ValueError("Un descuento no puede estar vinculado a un producto de inventario")
+            if self.precio_unitario > 0:
+                raise ValueError("El monto de un descuento no puede ser positivo")
+        elif self.precio_unitario < 0:
+            raise ValueError("El precio unitario no puede ser negativo salvo en descuentos")
+        return self
 
 
 class ReemplazarDetallesFacturaRequest(BaseModel):

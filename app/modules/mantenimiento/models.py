@@ -38,6 +38,10 @@ class MantenimientoRealizado(Base):
     id_vehiculo = Column("id_vehiculo", Integer, nullable=False, index=True)
     tipo = Column("tipo", String(100), nullable=False)
     km_servicio = Column("km_servicio", Integer, nullable=False, default=0)
+    intervalo_km = Column("intervalo_km", Integer, nullable=True)
+    aceite_utilizado = Column("aceite_utilizado", String(150), nullable=True)
+    observaciones = Column("observaciones", String(400), nullable=True)
+    id_registro = Column("id_registro", Integer, nullable=True)
     fecha = Column("fecha", DateTime, nullable=False, default=datetime.now)
 
     def to_dict(self) -> dict:
@@ -49,6 +53,13 @@ class MantenimientoRealizado(Base):
             "tipo": self.tipo,
             "kmServicio": self.km_servicio,
             "km_servicio": self.km_servicio,
+            "intervaloKm": self.intervalo_km,
+            "intervalo_km": self.intervalo_km,
+            "aceiteUtilizado": self.aceite_utilizado,
+            "aceite_utilizado": self.aceite_utilizado,
+            "observaciones": self.observaciones,
+            "idRegistro": self.id_registro,
+            "id_registro": self.id_registro,
             "fecha": self.fecha.isoformat() if self.fecha else None,
         }
 

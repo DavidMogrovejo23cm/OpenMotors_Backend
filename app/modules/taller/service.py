@@ -23,7 +23,7 @@ from app.modules.vehiculos.models import Vehiculo
 from app.modules.usuarios.models import Usuario
 from app.modules.facturacion.models import Factura, DetalleFactura, NotaDeVenta
 from app.modules.mantenimiento.models import MantenimientoRealizado
-from app.modules.mantenimiento.service import AlertaMantenimientoService
+from app.modules.mantenimiento.service import AlertaMantenimientoService, MantenimientoService
 from app.shared.email_service import email_service
 
 from app.modules.taller.pagos import PagoOrden
@@ -644,10 +644,15 @@ class RegistroService:
             desc = (item.descripcion or "").strip()
             if not desc:
                 raise BusinessValidationError("Cada ítem debe tener una descripción")
-            es_desc = desc.startswith("[DESC")
+            es_desc = desc.upper().startswith("[DESC")
             cant = int(item.cantidad)
             pu = Decimal(str(item.precio_unitario))
-            if not es_desc and pu < 0:
+            if es_desc:
+                if item.id_producto is not None:
+                    raise BusinessValidationError("Un descuento no puede estar vinculado a un producto de inventario")
+                if pu > 0:
+                    raise BusinessValidationError("El monto de un descuento no puede ser positivo")
+            elif pu < 0:
                 raise BusinessValidationError("El precio unitario no puede ser negativo salvo en descuentos")
             if item.id_producto:
                 prod = db.query(Producto).filter(Producto.id_producto == item.id_producto).first()
@@ -698,7 +703,9 @@ class RegistroService:
                     motivo=f"Ajuste de detalles en orden #{reg.id_registro}",
                 )
 
-        fac.costo_total = float(max(Decimal("0.00"), total_fac))
+        if total_fac < Decimal("0.00"):
+            raise BusinessValidationError("Los descuentos no pueden superar el subtotal de la orden")
+        fac.costo_total = float(total_fac)
         reg.costo_total = fac.costo_total
         if payload.observaciones is not None:
             reg.observaciones = payload.observaciones
@@ -1240,8 +1247,27 @@ class RecepcionService:
             raise BusinessValidationError("La recepción no puede modificarse después de iniciar el diagnóstico")
         if "id_registro" in datos and datos["id_registro"] != rec.id_registro:
             raise BusinessValidationError("No se puede cambiar la orden de una recepción registrada")
+        if "id_encargado" in datos and datos["id_encargado"] is not None and int(datos["id_encargado"]) != rec.id_encargado:
+            actor = db.info.get("actor")
+            if actor is not None and "ADMIN" not in actor.roles:
+                from app.core.exceptions import PermissionDeniedError
+                raise PermissionDeniedError("No puede reasignar el responsable de una recepción existente")
+            rec.id_encargado = int(datos["id_encargado"])
+        campos_editables = {
+            "kilometraje",
+            "nivel_combustible",
+            "luces_tablero",
+            "danos_previos",
+            "sin_danos_previos",
+            "foto_frente",
+            "foto_posterior",
+            "foto_lateral_izq",
+            "foto_lateral_der",
+            "firma_cliente",
+            "observaciones",
+        }
         for key, val in datos.items():
-            if hasattr(rec, key) and val is not None:
+            if key in campos_editables and val is not None:
                 setattr(rec, key, val)
 
         if rec.kilometraje and rec.vehiculo:
@@ -1879,37 +1905,41 @@ class EntregaService:
         )
         db.add(entrega)
 
-        # Reiniciar ciclo de desgaste para los repuestos instalados (Proceso 15)
+        # Reiniciar ciclo de cambio de aceite si la orden/presupuesto incluyó cambio de aceite
         presupuesto = (
             scoped_query(db, Presupuesto)
             .filter(Presupuesto.id_registro == reg.id_registro)
             .order_by(Presupuesto.id_presupuesto.desc())
             .first()
         )
+        aceite_detectado: Optional[str] = None
         if presupuesto and presupuesto.items:
             for item in presupuesto.items:
                 if str(item.estado_aprobacion).upper() == "APROBADO":
-                    desc_pieza = item.descripcion.strip().upper()
-                    mantenimiento = (
-                        scoped_query(db, MantenimientoRealizado)
-                        .filter(
-                            MantenimientoRealizado.id_vehiculo == reg.id_vehiculo,
-                            MantenimientoRealizado.tipo == desc_pieza,
-                        )
-                        .first()
-                    )
-                    if mantenimiento:
-                        mantenimiento.km_servicio = km_salida
-                        mantenimiento.fecha = ahora
-                    else:
-                        db.add(
-                            MantenimientoRealizado(
-                                id_vehiculo=reg.id_vehiculo,
-                                tipo=desc_pieza,
-                                km_servicio=km_salida,
-                                fecha=ahora,
-                            )
-                        )
+                    desc_item = (item.descripcion or "").strip()
+                    if "aceite" in desc_item.lower() and "filtro de aire" not in desc_item.lower():
+                        aceite_detectado = desc_item
+                        break
+        texto_orden = " ".join(
+            [
+                reg.descripcion or "",
+                reg.observaciones or "",
+                reg.tipo.nombre if getattr(reg, "tipo", None) and reg.tipo else "",
+            ]
+        ).lower()
+        if aceite_detectado or "aceite" in texto_orden:
+            # Si ya había un registro de aceite en esta misma orden, respetar su intervalo y aceite
+            existente_aceite = MantenimientoService.obtener_ultimo_cambio_aceite(db, reg.id_vehiculo)
+            if not (existente_aceite and existente_aceite.id_registro == reg.id_registro):
+                MantenimientoService.registrar_o_actualizar(
+                    db,
+                    reg.id_vehiculo,
+                    "CAMBIO_ACEITE",
+                    km_salida,
+                    aceite_utilizado=aceite_detectado,
+                    id_registro=reg.id_registro,
+                    notificar_cliente=True,
+                )
 
         db.commit()
         db.refresh(entrega)

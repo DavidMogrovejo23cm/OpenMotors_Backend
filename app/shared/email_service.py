@@ -29,12 +29,20 @@ class ItemMantenimiento:
         porcentaje: int,
         km_restante: int,
         estado: str,
+        intervalo_km: Optional[int] = None,
+        proximo_cambio_km: Optional[int] = None,
+        aceite_utilizado: Optional[str] = None,
+        km_excedido: int = 0,
     ):
         self.tipo = tipo
         self.descripcion = descripcion
         self.porcentaje = porcentaje
         self.kmRestante = km_restante
         self.estado = estado
+        self.intervaloKm = intervalo_km
+        self.proximoCambioKm = proximo_cambio_km
+        self.aceiteUtilizado = aceite_utilizado
+        self.kmExcedido = km_excedido
 
 
 class EmailService:
@@ -257,6 +265,10 @@ class EmailService:
                     porcentaje=int(a.get("porcentajeDesgaste", 0)),
                     km_restante=int(a.get("kmRestante", 0)),
                     estado=a.get("estado", "OK"),
+                    intervalo_km=a.get("intervaloKm"),
+                    proximo_cambio_km=a.get("proximoCambioKm"),
+                    aceite_utilizado=a.get("aceiteUtilizado"),
+                    km_excedido=int(a.get("kmExcedido", 0) or 0),
                 )
                 for a in alertas
             ]
@@ -273,25 +285,38 @@ class EmailService:
             color = "#E11428" if ven else ("#F59E0B" if pro else "#10B981")
             estado_txt = "CAMBIAR YA" if ven else ("PRÓXIMO" if pro else "AL DÍA")
             pct = min(100, max(0, it.porcentaje))
-            detalle = "Excedido" if ven else f"Faltan {max(0, it.kmRestante):,d} km"
+            detalle_partes = []
+            if ven:
+                detalle_partes.append(
+                    f"Excedido por {it.kmExcedido:,d} km" if it.kmExcedido > 0 else "Kilometraje alcanzado"
+                )
+            else:
+                detalle_partes.append(f"Faltan {max(0, it.kmRestante):,d} km")
+            if it.proximoCambioKm:
+                detalle_partes.append(f"próximo: {it.proximoCambioKm:,d} km")
+            if it.intervaloKm:
+                detalle_partes.append(f"cada {it.intervaloKm:,d} km")
+            if it.aceiteUtilizado:
+                detalle_partes.append(f"aceite: {self._esc(it.aceiteUtilizado)}")
+            detalle = " · ".join(detalle_partes)
             filas.append(
                 f"<tr><td style='padding:12px;border-bottom:1px solid #1F1F2E;font-size:13px;color:#EAEAEA;font-weight:600'>"
                 f"{self._tipo_label(it.tipo)}<br><span style='font-size:10.5px;color:#9CA3AF;font-weight:400'>{detalle}</span></td>"
                 f"<td style='padding:12px;border-bottom:1px solid #1F1F2E;width:46%'>"
                 f"<div style='background:#1F1F2E;border-radius:99px;height:8px;overflow:hidden'>"
                 f"<div style='background:{color};width:{pct}%;height:8px'></div></div>"
-                f"<div style='text-align:right;font-size:11px;font-weight:800;color:{color};margin-top:4px'>{it.porcentaje}%</div></td>"
+                f"<div style='text-align:right;font-size:11px;font-weight:800;color:{color};margin-top:4px'>{pct}%</div></td>"
                 f"<td style='padding:12px;border-bottom:1px solid #1F1F2E;text-align:right'>"
                 f"<span style='font-size:10px;font-weight:800;color:{color};padding:4px 9px;border-radius:6px'>{estado_txt}</span></td></tr>"
             )
 
         resumen = (
-            f"{vencidos} componente(s) por cambiar" + (f" y {proximos} por vencer." if proximos > 0 else ".")
+            "Tu cambio de aceite de motor ya alcanzó o superó el kilometraje recomendado."
             if vencidos > 0
-            else (f"{proximos} componente(s) próximos a vencer." if proximos > 0 else "Todo en orden.")
+            else ("Tu vehículo está próximo a su cambio de aceite de motor." if proximos > 0 else "Aceite de motor al día.")
         )
         wa_msg = urllib.parse.quote(
-            f"¡Hola Open Auto! Quiero agendar una cita para mi vehiculo {marca} {modelo} (placa {placa}). Kilometraje: {km_actual:,d} km."
+            f"¡Hola OpenMotors! Quiero agendar un cambio de aceite para mi vehículo {marca} {modelo} (placa {placa}). Kilometraje actual: {km_actual:,d} km."
         )
         wa_link = f"https://wa.me/{WHATSAPP_CITAS}?text={wa_msg}"
         yr = date.today().year
@@ -301,21 +326,21 @@ class EmailService:
             "<body style='margin:0;padding:0;background:#050505;font-family:Arial,sans-serif;color:#fff'>"
             "<div style='padding:40px 16px'><div style='max-width:600px;margin:0 auto;background:#0A0A0E;border:1px solid #1A1A24;border-radius:12px;overflow:hidden'>"
             "<div style='background:#15151D;padding:30px 40px;border-bottom:1px solid rgba(225,20,40,0.2)'>"
-            "<h1 style='margin:0;font-size:28px;font-weight:900;color:#fff'>GORILA <span style='color:#E11428'>VEHÍCULOS</span></h1>"
-            "<p style='margin:5px 0 0;color:#8B8FA8;font-size:12px;letter-spacing:3px;text-transform:uppercase'>Alerta de Mantenimiento</p></div>"
+            "<h1 style='margin:0;font-size:28px;font-weight:900;color:#fff'>OPEN<span style='color:#E11428'>MOTORS</span></h1>"
+            "<p style='margin:5px 0 0;color:#8B8FA8;font-size:12px;letter-spacing:3px;text-transform:uppercase'>Recordatorio de Cambio de Aceite</p></div>"
             "<div style='padding:40px'>"
-            f"<h2 style='margin:0 0 20px;font-size:22px;font-weight:800;color:#fff'>{'⚠️ ' if vencidos > 0 else ''}Tu vehiculo necesita mantenimiento</h2>"
-            f"<p style='color:#A1A5B5;font-size:15px;line-height:1.6'>Saludos <strong>{self._esc(nombre)}</strong>, tu <strong>{self._esc(marca)} {self._esc(modelo)}</strong> "
-            f"(placa <strong>{self._esc(placa)}</strong>) con <strong>{km_actual:,d} km</strong> registra el siguiente estado técnico:</p>"
+            f"<h2 style='margin:0 0 20px;font-size:22px;font-weight:800;color:#fff'>{'⚠️ ' if vencidos > 0 else ''}Recordatorio de cambio de aceite</h2>"
+            f"<p style='color:#A1A5B5;font-size:15px;line-height:1.6'>Hola <strong>{self._esc(nombre)}</strong>, tu <strong>{self._esc(marca)} {self._esc(modelo)}</strong> "
+            f"(placa <strong>{self._esc(placa)}</strong>) con <strong>{km_actual:,d} km</strong> presenta el siguiente estado:</p>"
             "<div style='background:#111118;border:1px solid #1F1F2E;border-radius:10px;padding:20px;margin:20px 0'>"
             f"<p style='margin:0 0 15px;color:#EAEAEA;font-weight:700'>{resumen}</p>"
             "<table width='100%' cellpadding='0' cellspacing='0' style='border-collapse:collapse'>"
             + "".join(filas)
             + "</table></div>"
-            f"<div style='text-align:center;margin:32px 0 12px'><a href='{wa_link}' style='display:inline-block;background:#E11428;color:#fff;text-decoration:none;padding:14px 32px;border-radius:8px;font-weight:800'>Agendar Cita Ahora</a></div>"
-            f"</div><div style='background:#08080C;padding:20px 40px;text-align:center'><p style='margin:0;color:#666;font-size:12px'>© {yr} Open Auto</p></div></div></div></body></html>"
+            f"<div style='text-align:center;margin:32px 0 12px'><a href='{wa_link}' style='display:inline-block;background:#E11428;color:#fff;text-decoration:none;padding:14px 32px;border-radius:8px;font-weight:800'>Agendar Cambio de Aceite</a></div>"
+            f"</div><div style='background:#08080C;padding:20px 40px;text-align:center'><p style='margin:0;color:#666;font-size:12px'>© {yr} OpenMotors</p></div></div></div></body></html>"
         )
-        asunto = f"{'⚠️ ' if vencidos > 0 else ''}Mantenimiento requerido: {placa} — Open Auto"
+        asunto = f"{'⚠️ ' if vencidos > 0 else ''}Cambio de aceite {'vencido' if vencidos > 0 else 'próximo'}: {placa} — OpenMotors"
         return self.enviar(correo, asunto, html_body)
 
     # ── 6. Diagnóstico mecánico ───────────────────────────────────────────────

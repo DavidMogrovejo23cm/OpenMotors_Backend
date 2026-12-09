@@ -124,8 +124,14 @@ def migrate_workshop_schema(engine: Engine) -> None:
                 "cantidad": "INTEGER NOT NULL DEFAULT 1",
                 "actualizado_por": "INTEGER",
             },
-            "recepcion_vehiculo": {
+            "recepciones_vehiculo": {
                 "sin_danos_previos": "BOOLEAN NOT NULL DEFAULT FALSE",
+            },
+            "mantenimiento_realizado": {
+                "intervalo_km": "INTEGER",
+                "aceite_utilizado": "VARCHAR(150)",
+                "observaciones": "VARCHAR(400)",
+                "id_registro": "INTEGER",
             },
         }
         for table, fields in additions.items():

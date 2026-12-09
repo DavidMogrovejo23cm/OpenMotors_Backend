@@ -20,7 +20,7 @@ TECH_READ = {"obtener_flujo_orden",
     "listar_presupuestos", "obtener_presupuesto", "listar_presupuestos_por_registro", "listar_presupuestos_por_vehiculo",
     "listar_bitacoras_orden", "listar_danos_adicionales_orden", "listar_controles_calidad_orden", "obtener_entrega_por_registro", "listar_entregas_realizadas",
     "listar_trabajos_orden", "listar_mecanicos_orden", "listar_recomendaciones_orden", "listar_recomendaciones_vehiculo",
-    "listar_mantenimientos_vehiculo", "obtener_estado_mantenimiento", "obtener_semaforo_desgaste_proceso_15_1_y_16", "listar_citas_preventivas", "listar_cargas", "listar_cargas_por_vehiculo",
+    "listar_mantenimientos_vehiculo", "obtener_estado_mantenimiento", "listar_alertas_aceite", "obtener_semaforo_desgaste_proceso_15_1_y_16", "listar_citas_preventivas", "listar_cargas", "listar_cargas_por_vehiculo",
     "listar_todas_rutas", "listar_rutas_por_usuario", "obtener_ruta", "listar_parametros", "obtener_precios_combustible", "obtener_usuario", "obtener_roles_usuario",
 }
 STAFF_READ = {"listar_herramientas", "obtener_herramienta","listar_usuarios", "listar_productos", "obtener_producto", "listar_categorias", "obtener_categoria", "listar_tipos", "obtener_tipo", "obtener_plantilla_8_sistemas", "detectar_placa_ocr", "buscar_dueno_por_imagen", "buscar_historial_por_ocr", "escanear_codigo_repuesto", "listar_alertas_stock_minimo"}

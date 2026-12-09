@@ -56,7 +56,14 @@ def listar_mantenimientos_vehiculo(id_vehiculo: int, db: Session = Depends(get_d
 @mantenimientos_router.post("/", include_in_schema=False)
 def registrar_mantenimiento(payload: MantenimientoRegistrarRequest, db: Session = Depends(get_db)):
     reg = MantenimientoService.registrar_o_actualizar(
-        db, payload.id_vehiculo, payload.tipo, payload.km_servicio
+        db,
+        payload.id_vehiculo,
+        payload.tipo,
+        payload.km_servicio,
+        intervalo_km=payload.intervalo_km,
+        aceite_utilizado=payload.aceite_utilizado,
+        observaciones=payload.observaciones,
+        id_registro=payload.id_registro,
     )
     return reg.to_dict()
 
@@ -71,6 +78,11 @@ def eliminar_mantenimiento(id_vehiculo: int, tipo: str, db: Session = Depends(ge
 # ==========================================
 # ALERTAS DE MANTENIMIENTO (/api/alertas)
 # ==========================================
+
+@alertas_router.get("/aceite")
+def listar_alertas_aceite(db: Session = Depends(get_db)):
+    return AlertaMantenimientoService.listar_alertas_aceite(db)
+
 
 @alertas_router.get("/vehiculo/{id_vehiculo}")
 @alertas_router.get("/carro/{id_vehiculo}", include_in_schema=False)

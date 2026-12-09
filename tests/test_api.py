@@ -111,17 +111,19 @@ def test_carros_and_maintenance_alerts(client: TestClient):
     carro = carro_res.json()
     id_carro = carro["id_carro"]
 
-    # Verificar que se inicializaron los mantenimientos preventivos de el carro
+    # Verificar que se inicializó únicamente el control de cambio de aceite del vehículo
     mant_res = client.get(f"/api/mantenimientos/carro/{id_carro}", headers=headers)
     assert mant_res.status_code == 200
-    assert len(mant_res.json()) == 7
+    assert len(mant_res.json()) == 1
+    assert mant_res.json()[0]["tipo"] == "CAMBIO_ACEITE"
 
-    # Consultar estado de alertas de mantenimiento
+    # Consultar estado de alertas de mantenimiento (solo Aceite de motor)
     alertas_res = client.get(f"/api/alertas/carro/{id_carro}", headers=headers)
     assert alertas_res.status_code == 200
     estados = alertas_res.json()
-    assert len(estados) == 7
-    assert all(e["estado"] == "OK" for e in estados)
+    assert len(estados) == 1
+    assert estados[0]["tipo"] == "CAMBIO_ACEITE"
+    assert estados[0]["estado"] == "OK"
 
     # Actualizar kilometraje a 3600 km para disparar alerta VENCIDO en CAMBIO_ACEITE (intervalo 2500km en 151-200cc)
     upd_res = client.put(

@@ -2,6 +2,7 @@
 from sqlalchemy import select, or_, and_, false
 from app.core.database import Base
 
+
 def scoped_query(db, model):
     query = db.query(model)
     actor = db.info.get("actor")
@@ -30,6 +31,8 @@ def scoped_query(db, model):
     if name == "registros":
         return query.filter(condition)
     if name == "vehiculos":
+        return query if mechanic and "recepcion" in actor.permisos else query.filter(c.id_vehiculo.in_(vehicle_ids))
+    if name == "mantenimiento_realizado":
         return query if mechanic and "recepcion" in actor.permisos else query.filter(c.id_vehiculo.in_(vehicle_ids))
     if name == "usuarios":
         own = c.id_usuario == actor.id_usuario
@@ -67,4 +70,4 @@ def scoped_query(db, model):
         return query.filter(c.id_registro.in_(order_ids))
     if "id_vehiculo" in c:
         return query.filter(c.id_vehiculo.in_(vehicle_ids))
-    return query
+    return query.filter(false()) if name in ("pagos_empleado", "caja_diaria", "movimientos_caja") else query

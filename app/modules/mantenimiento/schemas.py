@@ -17,8 +17,21 @@ class MantenimientoRegistrarRequest(BaseModel):
         ..., ge=1,
         validation_alias=AliasChoices("id_vehiculo", "idVehiculo", "id_carro", "idCarro"),
     )
-    tipo: str = Field(..., min_length=1, max_length=100)
+    tipo: str = Field(default="CAMBIO_ACEITE", min_length=1, max_length=100)
     km_servicio: IntSinBool = Field(..., ge=0, validation_alias=AliasChoices("km_servicio", "kmServicio"))
+    intervalo_km: Optional[IntSinBool] = Field(
+        default=None, ge=500, le=50000,
+        validation_alias=AliasChoices("intervalo_km", "intervaloKm"),
+    )
+    aceite_utilizado: Optional[str] = Field(
+        default=None, max_length=150,
+        validation_alias=AliasChoices("aceite_utilizado", "aceiteUtilizado"),
+    )
+    observaciones: Optional[str] = Field(default=None, max_length=400)
+    id_registro: Optional[IntSinBool] = Field(
+        default=None, ge=1,
+        validation_alias=AliasChoices("id_registro", "idRegistro"),
+    )
 
 
 class CitaMantenimientoCreate(BaseModel):

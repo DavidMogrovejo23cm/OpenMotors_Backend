@@ -796,13 +796,32 @@ class KardexService:
             query = query.filter(MovimientoKardex.id_usuario == id_usuario)
         if origen:
             query = query.filter(func.upper(MovimientoKardex.origen) == origen.strip().upper())
-        if codigo:
-            cod_q = codigo.strip().lower()
-            query = query.join(Producto, MovimientoKardex.id_producto == Producto.id_producto).filter(
-                (func.lower(MovimientoKardex.codigo_escaneado).contains(cod_q))
-                | (func.lower(Producto.codigo_barras).contains(cod_q))
-                | (func.lower(Producto.codigo_personal).contains(cod_q))
-            )
+        if codigo and codigo.strip():
+            tokens = [t.strip().lower() for t in codigo.strip().split() if t.strip()]
+            query = query.outerjoin(Producto, MovimientoKardex.id_producto == Producto.id_producto)
+            for tok in tokens:
+                tok_compact = tok.replace("-", "").replace(" ", "")
+                conds = [
+                    func.lower(func.coalesce(Producto.nombre, "")).contains(tok),
+                    func.lower(func.coalesce(Producto.codigo_personal, "")).contains(tok),
+                    func.lower(func.coalesce(Producto.codigo_barras, "")).contains(tok),
+                    func.lower(func.coalesce(Producto.codigo_distribuidor, "")).contains(tok),
+                    func.lower(func.coalesce(MovimientoKardex.codigo_escaneado, "")).contains(tok),
+                    func.lower(func.coalesce(MovimientoKardex.motivo, "")).contains(tok),
+                ]
+                if tok_compact and tok_compact != tok:
+                    conds.extend([
+                        func.replace(func.lower(func.coalesce(Producto.codigo_personal, "")), "-", "").contains(tok_compact),
+                        func.replace(func.lower(func.coalesce(Producto.codigo_barras, "")), "-", "").contains(tok_compact),
+                        func.replace(func.lower(func.coalesce(MovimientoKardex.codigo_escaneado, "")), "-", "").contains(tok_compact),
+                    ])
+                elif tok_compact:
+                    conds.extend([
+                        func.replace(func.lower(func.coalesce(Producto.codigo_personal, "")), "-", "").contains(tok_compact),
+                        func.replace(func.lower(func.coalesce(Producto.codigo_barras, "")), "-", "").contains(tok_compact),
+                        func.replace(func.lower(func.coalesce(MovimientoKardex.codigo_escaneado, "")), "-", "").contains(tok_compact),
+                    ])
+                query = query.filter(or_(*conds))
         if fi:
             query = query.filter(MovimientoKardex.fecha >= datetime.combine(fi, datetime.min.time()))
         if ff:
