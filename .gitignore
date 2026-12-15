@@ -11,11 +11,16 @@ env/
 .pytest_cache/
 
 # Databases & Local Environment
-*.sqlite
-*.sqlite3
+*.sqlite*
 *.db
+*.db-*
 .env
-.env.local
+.env.*
+!.env.example
+*.key
+*.pem
+*.crt
+*.p12
 backups/
 
 # Local uploads & generated metrics

@@ -67,7 +67,7 @@ class Settings(BaseSettings):
     SUPABASE_BUCKET: str = os.getenv("SUPABASE_BUCKET", "autos")
 
     # OCR
-    FLASK_OCR_URL: str = os.getenv("FLASK_OCR_URL", "http://localhost:5000/api/ocr/placa")
+    FLASK_OCR_URL: str = os.getenv("FLASK_OCR_URL", "")
 
     # KeepAlive & Métricas
     KEEPALIVE_ENABLED: bool = os.getenv("KEEPALIVE_ENABLED", "true").lower() == "true"

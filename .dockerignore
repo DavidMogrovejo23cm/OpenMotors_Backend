@@ -1,0 +1,11 @@
+**/.env*
+.git
+.venv
+**/__pycache__
+**/.pytest_cache
+**/*.sqlite*
+**/*.db
+static/uploads/**
+informes
+metrics-reports
+tests
