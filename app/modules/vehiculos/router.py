@@ -8,7 +8,7 @@ from app.core.exceptions import EntityNotFoundError
 from app.modules.vehiculos.schemas import VehiculoCreate, VehiculoUpdate
 from app.modules.vehiculos.service import VehiculoService
 from app.shared.storage_service import storage_service
-from app.shared.ocr_service import ocr_service
+from app.shared.ocr_service import reconocer_subida
 
 vehiculos_router = APIRouter(prefix="/api/vehiculos", tags=["Vehiculos"])
 
@@ -88,10 +88,7 @@ def subir_imagen_vehiculo(
 async def detectar_placa_ocr(archivo: UploadFile = File(...)):
     if not archivo:
         return JSONResponse(status_code=400, content={"error": "No se proporcionó ninguna imagen"})
-    content = await archivo.read()
-    if not content:
-        return JSONResponse(status_code=400, content={"error": "El archivo está vacío"})
-    res = ocr_service.reconocer_placa(content, archivo.filename or "placa.jpg")
+    res = await reconocer_subida(archivo)
     if res.get("success"):
         return res
     return JSONResponse(status_code=400, content=res)
@@ -101,8 +98,7 @@ async def detectar_placa_ocr(archivo: UploadFile = File(...)):
 async def buscar_dueno_por_imagen(archivo: UploadFile = File(...), db: Session = Depends(get_db)):
     if not archivo:
         return JSONResponse(status_code=400, content={"error": "El archivo está vacío"})
-    content = await archivo.read()
-    ocr_result = ocr_service.reconocer_placa(content, archivo.filename or "placa.jpg")
+    ocr_result = await reconocer_subida(archivo)
     if not ocr_result.get("success") or not ocr_result.get("placa"):
         return JSONResponse(
             status_code=400,
@@ -127,27 +123,13 @@ async def buscar_dueno_por_imagen(archivo: UploadFile = File(...), db: Session =
 
 
 @vehiculos_router.post("/{id_vehiculo}/ocr-placa")
-async def actualizar_placa_por_ocr(
+async def proponer_placa_por_ocr(
     id_vehiculo: int,
     archivo: UploadFile = File(...),
     db: Session = Depends(get_db),
 ):
-    vehiculo = VehiculoService.obtener_por_id(db, id_vehiculo)
-    content = await archivo.read()
-    ocr_result = ocr_service.reconocer_placa(content, archivo.filename or "placa.jpg")
-    if not ocr_result.get("success") or not ocr_result.get("placa"):
-        return JSONResponse(
-            status_code=400,
-            content={"error": "No se pudo detectar una placa válida", "detalle": ocr_result},
-        )
-    nueva_placa = ocr_result["placa"].strip().upper()
-    actualizada = VehiculoService.actualizar(db, vehiculo.id_vehiculo, VehiculoUpdate(placa=nueva_placa))
-    return {
-        "mensaje": "Placa reconocida y actualizada con éxito",
-        "placaDetectada": nueva_placa,
-        "confianza": ocr_result.get("confianza"),
-        "vehiculo": actualizada.to_dict(),
-    }
+    VehiculoService.obtener_por_id(db, id_vehiculo)
+    return await detectar_placa_ocr(archivo)
 
 
 # Router retrocompatible para el frontend y clientes móviles que usan /api/carros
@@ -167,6 +149,6 @@ carros_router.add_api_route("/{id_vehiculo}", eliminar_vehiculo, methods=["DELET
 carros_router.add_api_route("/upload", subir_imagen_vehiculo, methods=["POST"])
 carros_router.add_api_route("/ocr/placa", detectar_placa_ocr, methods=["POST"])
 carros_router.add_api_route("/ocr/buscar-dueno", buscar_dueno_por_imagen, methods=["POST"])
-carros_router.add_api_route("/{id_vehiculo}/ocr-placa", actualizar_placa_por_ocr, methods=["POST"])
+carros_router.add_api_route("/{id_vehiculo}/ocr-placa", proponer_placa_por_ocr, methods=["POST"])
 
 

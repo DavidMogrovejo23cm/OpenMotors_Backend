@@ -51,7 +51,7 @@ from app.modules.taller.extensiones import (
     obtener_repuestos_consumidos_orden,
 )
 from app.modules.facturacion.service import DetalleFacturaService
-from app.shared.ocr_service import ocr_service
+from app.shared.ocr_service import reconocer_subida
 from app.shared.storage_service import storage_service
 
 tipos_router = APIRouter(prefix="/api/tipos", tags=["Tipos de Servicio"])
@@ -246,8 +246,7 @@ async def buscar_historial_por_ocr(
 ):
     if not archivo:
         return JSONResponse(status_code=400, content={"error": "El archivo está vacío"})
-    content = await archivo.read()
-    ocr_result = ocr_service.reconocer_placa(content, archivo.filename or "placa.jpg")
+    ocr_result = await reconocer_subida(archivo)
     if not ocr_result.get("success") or not ocr_result.get("placa"):
         return JSONResponse(
             status_code=400,
