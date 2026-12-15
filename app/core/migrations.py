@@ -145,6 +145,11 @@ def migrate_workshop_schema(engine: Engine) -> None:
                 connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_productos_barcode ON productos (lower(codigo_barras)) WHERE codigo_barras IS NOT NULL AND trim(codigo_barras) <> ''"))
             else:
                 logger.warning("Códigos de barras duplicados pendientes de conciliación: %s", len(duplicates))
+        if engine.dialect.name == "postgresql" and "vehiculos" in tables:
+            cols_v = {c["name"]: c for c in inspect(connection).get_columns("vehiculos")}
+            col_img = cols_v.get("ruta_imagen_vehiculo")
+            if col_img is not None and getattr(col_img["type"], "length", None) is not None:
+                connection.execute(text("ALTER TABLE vehiculos ALTER COLUMN ruta_imagen_vehiculo TYPE TEXT"))
 
 
 def migrate_users_security_schema(engine: Engine) -> None:

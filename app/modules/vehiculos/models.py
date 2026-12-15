@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, ForeignKey
+from sqlalchemy import Column, Integer, String, Text, ForeignKey
 from sqlalchemy.orm import relationship
 
 from app.core.database import Base
@@ -20,7 +20,7 @@ class Vehiculo(Base):
     color = Column("color", String(60), nullable=True)
     vin = Column("vin", String(50), nullable=True)
     id_usuario = Column("id_usuario", Integer, ForeignKey("usuarios.id_usuario", ondelete="CASCADE"), nullable=False, index=True)
-    ruta_imagen_vehiculo = Column("ruta_imagen_vehiculo", String(500), nullable=True)
+    ruta_imagen_vehiculo = Column("ruta_imagen_vehiculo", Text, nullable=True)
 
     usuario = relationship("Usuario", lazy="joined")
 

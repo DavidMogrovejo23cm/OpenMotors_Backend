@@ -25,7 +25,8 @@ pytestmark = pytest.mark.skipif(
 
 
 def _connect_pg():
-    engine = create_engine(PG_URL, future=True)
+    url = PG_URL.replace("postgres://", "postgresql://", 1).replace("postgresql://", "postgresql+psycopg2://", 1)
+    engine = create_engine(url, future=True)
     SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
     return engine, SessionLocal
 
@@ -33,6 +34,7 @@ def _connect_pg():
 def test_pg_migracion_idempotente_y_restauracion_secuencias(tmp_path: Path):
     """Comprueba creación/migración idempotente y restauración con setval en PostgreSQL real."""
     from app.core.database import Base
+    from app.core import seeder  # Registra todos los modelos relacionados en Base.metadata.
     from app.core.migrations import (
         migrate_vehicle_schema, migrate_order_states, migrate_workshop_schema,
         migrate_users_security_schema, migrate_finance_schema,
