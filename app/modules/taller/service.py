@@ -2161,17 +2161,11 @@ class EntregaService:
             for item in presupuesto.items:
                 if str(item.estado_aprobacion).upper() == "APROBADO":
                     desc_item = (item.descripcion or "").strip()
-                    if "aceite" in desc_item.lower() and "filtro de aire" not in desc_item.lower():
+                    if "aceite" in desc_item.lower() and not any(x in desc_item.lower() for x in ("filtro", "cambio", "mano de obra", "caja", "transmis", "direcci", "diferencial")):
                         aceite_detectado = desc_item
                         break
-        texto_orden = " ".join(
-            [
-                reg.descripcion or "",
-                reg.observaciones or "",
-                reg.tipo.nombre if getattr(reg, "tipo", None) and reg.tipo else "",
-            ]
-        ).lower()
-        if aceite_detectado or "aceite" in texto_orden:
+        from app.modules.taller.aceite_orden import cambio_aceite_solicitado
+        if cambio_aceite_solicitado(db, reg):
             # Si ya había un registro de aceite en esta misma orden, respetar su intervalo y aceite
             existente_aceite = MantenimientoService.obtener_ultimo_cambio_aceite(db, reg.id_vehiculo)
             if not (existente_aceite and existente_aceite.id_registro == reg.id_registro):

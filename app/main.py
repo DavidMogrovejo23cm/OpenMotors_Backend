@@ -14,6 +14,7 @@ from app.core.access_policy import authorize_request
 from app.core.exceptions import register_exception_handlers
 from app.core.security import decode_access_token
 from app.core.seeder import init_db_and_seed
+from app.core.outbox import outbox_loop
 from app.shared.storage_service import storage_service
 from app.shared.keepalive import keep_alive_loop
 from app.modules.sistema.service import metrics_collector
@@ -76,8 +77,13 @@ async def lifespan(app: FastAPI):
     init_db_and_seed()
     storage_service.ensure_bucket()
     keep_alive_task = asyncio.create_task(keep_alive_loop())
-    yield
-    keep_alive_task.cancel()
+    outbox_task = asyncio.create_task(outbox_loop())
+    try:
+        yield
+    finally:
+        keep_alive_task.cancel()
+        outbox_task.cancel()
+        await asyncio.gather(keep_alive_task, outbox_task, return_exceptions=True)
     logger.info("OpenAuto Backend detenido correctamente.")
 
 
@@ -90,6 +96,9 @@ app = FastAPI(
 
 # Registrar manejadores globales de excepciones
 register_exception_handlers(app)
+
+from app.core.transactions import TransactionMiddleware
+app.add_middleware(TransactionMiddleware)
 
 # Configurar CORS compatible con el frontend React/Vite y despliegues en Vercel/Render
 app.add_middleware(

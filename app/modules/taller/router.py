@@ -12,6 +12,7 @@ from app.modules.facturacion.models import NotaDeVenta
 from app.modules.taller.pagos import registrar_abono
 from app.core.exceptions import EntityNotFoundError
 from app.modules.taller.schemas import (
+    RepuestoOrdenCreate,
     TipoCreate,
     RegistroCreate,
     EstimacionOrdenUpdate,
@@ -668,9 +669,15 @@ def obtener_flujo_orden(id_registro: int, db: Session = Depends(get_db)):
     actor = db.info.get("actor")
     es_staff = bool(actor and actor.roles.intersection({"ADMIN", "MECANICO"}))
     reg = RegistroService.obtener_por_id_dto(db, id_registro)
+    from app.modules.taller.aceite_orden import cambio_aceite_solicitado
+    from app.modules.mantenimiento.service import MantenimientoService
+    orden = scoped_query(db, Registro).filter_by(id_registro=id_registro).first()
+    ultimo_aceite = MantenimientoService.obtener_ultimo_cambio_aceite(db, orden.id_vehiculo)
     repuestos_orden = obtener_repuestos_consumidos_orden(db, id_registro, ocultar_costos=(not es_staff))
     return {
         "registro": reg,
+        "cambio_aceite_solicitado": cambio_aceite_solicitado(db, orden),
+        "cambio_aceite_registrado": bool(ultimo_aceite and ultimo_aceite.id_registro == id_registro),
         "recepcion": RecepcionService.obtener_por_registro(db, id_registro),
         "diagnosticos": [d.to_dict() for d in DiagnosticoService.listar_por_registro(db, id_registro)],
         "presupuestos": PresupuestoService.listar_por_registro(db, id_registro),
@@ -848,3 +855,14 @@ def marcar_notificacion_leida(
     return NotificacionClienteService.marcar_leida(
         db, id_notificacion, actor.id_usuario, es_admin=("ADMIN" in actor.roles)
     )
+
+
+@registros_router.post("/{id_registro}/repuestos/utilizar")
+def utilizar_repuesto_orden(
+    id_registro: int,
+    payload: RepuestoOrdenCreate,
+    db: Session = Depends(get_db),
+    actor: CurrentUser = Depends(require_roles("ADMIN")),
+):
+    from app.modules.taller.repuestos_orden import agregar_y_utilizar
+    return agregar_y_utilizar(db, id_registro, payload, actor.id_usuario)

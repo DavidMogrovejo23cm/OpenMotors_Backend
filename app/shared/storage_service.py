@@ -287,6 +287,8 @@ class StorageService:
             if not resp.ok:
                 raise RuntimeError(f"Error de Supabase {resp.status_code}: {resp.text}")
             # Devolver ruta privada administrada por el backend
+            from app.core.transactions import after_rollback
+            after_rollback(lambda: self._eliminar_imagen_ahora(f"/api/archivos/{ruta}"))
             return f"/api/archivos/{ruta}"
 
         # Almacenamiento local privado en static/uploads/ (servido por /api/archivos/{ruta})
@@ -294,6 +296,8 @@ class StorageService:
         dest_dir.mkdir(parents=True, exist_ok=True)
         dest_path = dest_dir / nombre_archivo
         dest_path.write_bytes(content)
+        from app.core.transactions import after_rollback
+        after_rollback(lambda: dest_path.unlink(missing_ok=True))
         return f"/api/archivos/{ruta}"
 
     def obtener_url_firmada_supabase(self, ruta_relativa: str, expires_in: int = SIGNED_URL_DEFAULT_TTL) -> Optional[str]:
@@ -352,6 +356,10 @@ class StorageService:
         self.eliminar_imagen(url_imagen)
 
     def eliminar_imagen(self, url_imagen: str) -> None:
+        from app.core.transactions import after_commit
+        after_commit(lambda: self._eliminar_imagen_ahora(url_imagen))
+
+    def _eliminar_imagen_ahora(self, url_imagen: str) -> None:
         if not url_imagen or not url_imagen.strip():
             return
         if not url_imagen.startswith("http"):

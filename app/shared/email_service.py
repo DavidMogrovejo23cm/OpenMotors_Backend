@@ -57,6 +57,12 @@ class EmailService:
     def enviar(self, to: str, subject: str, html_body: str) -> bool:
         if not to or not to.strip() or to.strip().endswith("@openauto.local"):
             return False
+        from app.core.outbox import encolar_correo
+        if encolar_correo(to.strip(), subject, html_body):
+            return True  # Aceptado en cola; la entrega se realiza después del commit.
+        return self._enviar_ahora(to.strip(), subject, html_body)
+
+    def _enviar_ahora(self, to: str, subject: str, html_body: str) -> bool:
         to = to.strip()
         sender_email = (
             settings.MAIL_USERNAME.strip()
@@ -620,10 +626,13 @@ class EmailService:
 
     def enviar_correo_prueba(self, destino: str) -> Dict[str, Any]:
         ok = self.enviar_email_prueba(destino)
+        from app.core.transactions import current_transaction
+        encolado = ok and current_transaction() is not None
         return {
+            "encolado": encolado,
             "exito": ok,
             "destinatario": destino,
-            "mensaje": "Correo enviado correctamente" if ok else "No hay proveedor de correo configurado o falló el envío",
+            "mensaje": "Correo programado para envío" if encolado else "Correo enviado correctamente" if ok else "No hay proveedor de correo configurado o falló el envío",
         }
 
     def enviar_correo_oferta(

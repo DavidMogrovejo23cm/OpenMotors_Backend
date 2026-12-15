@@ -260,7 +260,7 @@ def test_punto1_retirar_devolver_y_volver_a_retirar_no_descuenta_de_mas(ctx):
     h = ctx["h_admin"]
     pa = ctx["prod_a"]
 
-    id_reg, _ = _crear_orden_integrada_con_presupuesto(
+    id_reg, id_pres = _crear_orden_integrada_con_presupuesto(
         ctx,
         items_presupuesto=[
             {"tipo_item": "REPUESTO", "id_producto": pa["id_producto"], "descripcion": pa["nombre"], "cantidad": 2, "precio_unitario": 30.0},
@@ -321,6 +321,18 @@ def test_punto1_retirar_devolver_y_volver_a_retirar_no_descuenta_de_mas(ctx):
     with SessionLocal() as db:
         assert consumo_neto(db, id_reg, pa["id_producto"]) == 1
         assert devoluciones_orden(db, id_reg, pa["id_producto"]) == 1
+
+    # La devolución también descontó el presupuesto. Para volver a utilizar una
+    # unidad debe aprobarse de nuevo; el historial de reservas sigue intacto.
+    presupuesto = c.get(f"/api/presupuestos/{id_pres}", headers=h).json()
+    assert presupuesto["items"][0]["cantidad"] == 1
+    assert presupuesto["total_aprobado"] == 30
+    ajuste = c.put(f"/api/presupuestos/{id_pres}", headers=h, json={
+        "items": [{"tipo_item": "REPUESTO", "id_producto": pa["id_producto"],
+                   "descripcion": pa["nombre"], "cantidad": 2, "precio_unitario": 30.0}],
+        "aprobar_inmediatamente": True,
+    })
+    assert ajuste.status_code == 200, ajuste.text
 
     # 4. Volver a reservar 1 y retirar 1 => DEBE descontar exactamente 1 (stock 9 -> 8, consumo_neto 1 -> 2)
     r2 = c.post("/api/reservas", json={"id_registro": id_reg, "id_producto": pa["id_producto"], "cantidad": 1}, headers=h)

@@ -116,3 +116,40 @@ def test_pg_migracion_idempotente_y_restauracion_secuencias(tmp_path: Path):
             assert total_prods == 2
     finally:
         engine.dispose()
+
+
+def test_pg_serializable_rechaza_actualizacion_perdida():
+    """Dos decisiones sobre la misma lectura: una confirma y la otra debe reintentarse."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from uuid import uuid4
+    from sqlalchemy.exc import DBAPIError
+    url = PG_URL.replace('postgres://', 'postgresql://', 1)
+    pg = create_engine(url, isolation_level='SERIALIZABLE')
+    table = 'acid_counter_' + uuid4().hex
+    barrier = Barrier(2)
+    try:
+        with pg.begin() as conn:
+            conn.exec_driver_sql(f'CREATE TABLE {table} (id integer PRIMARY KEY, valor integer NOT NULL CHECK (valor >= 0))')
+            conn.exec_driver_sql(f'INSERT INTO {table} VALUES (1, 0)')
+            assert conn.exec_driver_sql('SHOW transaction_isolation').scalar_one() == 'serializable'
+            assert conn.exec_driver_sql('SHOW fsync').scalar_one() == 'on'
+            assert conn.exec_driver_sql('SHOW full_page_writes').scalar_one() == 'on'
+        def increment(_):
+            try:
+                with pg.begin() as conn:
+                    current = conn.exec_driver_sql(f'SELECT valor FROM {table} WHERE id=1').scalar_one()
+                    barrier.wait(timeout=10)
+                    conn.execute(text(f'UPDATE {table} SET valor=:valor WHERE id=1'), {'valor': current + 1})
+                return 'ok'
+            except DBAPIError as exc:
+                return getattr(exc.orig, 'pgcode', None)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(increment, range(2)))
+        assert sorted(outcomes) == ['40001', 'ok']
+        with pg.connect() as conn:
+            assert conn.exec_driver_sql(f'SELECT valor FROM {table}').scalar_one() == 1
+    finally:
+        with pg.begin() as conn:
+            conn.exec_driver_sql(f'DROP TABLE IF EXISTS {table}')
+        pg.dispose()

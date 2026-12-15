@@ -71,8 +71,7 @@ def _enviar_lote_en_segundo_plano(destinatarios: List[Tuple[str, str]], payload:
 def enviar_oferta_individual(payload: OfertaIndividualRequest, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
     if payload.correo is None:
         return enviar_oferta_masiva(OfertaMasivaRequest(**payload.model_dump(exclude={"correo", "nombre"})), background_tasks, db)
-    background_tasks.add_task(
-        email_service.enviar_correo_oferta,
+    email_service.enviar_correo_oferta(
         destinatario=payload.correo.strip(),
         nombre_cliente=payload.nombre or "Cliente",
         titulo=payload.titulo or "¡Promoción Especial Open Auto!",
@@ -118,7 +117,7 @@ def enviar_oferta_masiva(
                 destinatarios.append((u.correo, u.nombre_completo))
 
     destinatarios = list(dict.fromkeys(destinatarios))
-    background_tasks.add_task(_enviar_lote_en_segundo_plano, destinatarios, payload)
+    _enviar_lote_en_segundo_plano(destinatarios, payload)
 
     return {
         "mensaje": f"Campaña enviada a cola en segundo plano para {len(destinatarios)} destinatarios",

@@ -1,4 +1,4 @@
-from sqlalchemy import Index, func, text
+from sqlalchemy import Index, func, text, CheckConstraint
 from datetime import date, datetime
 from sqlalchemy import Column, Integer, String, Float, Date, DateTime, ForeignKey, Boolean
 from sqlalchemy.orm import relationship
@@ -48,7 +48,10 @@ class Producto(Base):
     id_categoria = Column("id_categoria", Integer, ForeignKey("categorias.id_categoria"), nullable=False)
     ruta_imagenproductos = Column("ruta_imagenproductos", String(500), nullable=True)
 
-    __table_args__ = (Index("uq_productos_barcode", func.lower(codigo_barras), unique=True, sqlite_where=text("codigo_barras IS NOT NULL AND trim(codigo_barras) <> ''"), postgresql_where=text("codigo_barras IS NOT NULL AND trim(codigo_barras) <> ''")),)
+    __table_args__ = (
+        CheckConstraint("stock >= 0 AND stock_reservado >= 0 AND stock_reservado <= stock", name="ck_productos_stock"),
+        CheckConstraint("costo >= 0 AND pvp >= 0", name="ck_productos_precios"),
+        Index("uq_productos_barcode", func.lower(codigo_barras), unique=True, sqlite_where=text("codigo_barras IS NOT NULL AND trim(codigo_barras) <> ''"), postgresql_where=text("codigo_barras IS NOT NULL AND trim(codigo_barras) <> ''")),)
 
     categoria = relationship("Categoria", lazy="joined")
 

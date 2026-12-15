@@ -253,7 +253,7 @@ def solicitar_recuperacion(payload: SolicitarRecuperacionRequest, db: Session = 
     enviado = RecuperacionContrasenaService.solicitar_recuperacion(db, correo)
     if enviado:
         return {
-            "mensaje": "Se ha enviado un correo con las instrucciones para restablecer tu contraseña",
+            "mensaje": "Se ha programado un correo con las instrucciones para restablecer tu contraseña",
             "exito": True,
         }
     return JSONResponse(

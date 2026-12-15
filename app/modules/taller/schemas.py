@@ -364,3 +364,9 @@ class EnlaceSeguimientoCreate(BaseModel):
 
 
 
+
+
+class RepuestoOrdenCreate(BaseModel):
+    id_producto: IntSinBool = Field(gt=0)
+    cantidad: IntSinBool = Field(gt=0)
+    id_operacion: str = Field(min_length=1, max_length=100)

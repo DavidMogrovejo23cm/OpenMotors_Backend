@@ -429,8 +429,17 @@ class BackupService:
             if prev_movido and prev_backup.exists():
                 shutil.move(str(prev_backup), str(destino_ev))
             raise
-        finally:
-            if prev_movido and prev_backup.exists():
+        else:
+            from app.core.transactions import current_transaction, after_commit, after_rollback
+            if current_transaction() is not None:
+                def undo_swap():
+                    if destino_ev.exists():
+                        shutil.rmtree(destino_ev)
+                    if prev_movido and prev_backup.exists():
+                        shutil.move(str(prev_backup), str(destino_ev))
+                after_rollback(undo_swap)
+                after_commit(lambda: shutil.rmtree(prev_backup, ignore_errors=True))
+            elif prev_movido and prev_backup.exists():
                 shutil.rmtree(prev_backup, ignore_errors=True)
 
     @classmethod
@@ -570,7 +579,7 @@ class BackupService:
 
         try:
             if es_sqlite:
-                db.execute(text("PRAGMA foreign_keys = OFF"))
+                db.execute(text("PRAGMA defer_foreign_keys = ON"))
 
             for tabla in reversed(Base.metadata.sorted_tables):
                 if tabla.name in tablas_datos:

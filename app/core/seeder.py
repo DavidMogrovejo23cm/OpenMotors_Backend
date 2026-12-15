@@ -15,6 +15,7 @@ from app.modules.inventario.movimientos import OperacionInventario
 from app.modules.herramientas.models import Herramienta
 from app.core.security import hash_password
 from app.core.documentos import SecuenciaDocumento
+from app.core.outbox import CorreoPendiente  # noqa: F401 — incluir la cola en migraciones y respaldos CLI
 
 # Importar todos los modelos para registrar sus tablas en Base.metadata
 from app.modules.roles.models import Rol, UsuarioRol  # noqa: F401
@@ -66,7 +67,10 @@ def init_db_and_seed() -> None:
     migrate_finance_schema(engine)
     Base.metadata.create_all(bind=engine)
     migrate_workshop_schema(engine)
+    from app.core.integrity import migrate_integrity
+    migrate_integrity(engine)
     db: Session = SessionLocal()
+    db.info["request_managed"] = True  # Los helpers participan en una sola transacción de arranque.
     try:
         from app.modules.inventario.movimientos import importar_consumos_anteriores
         from app.modules.finanzas.service import FinanzasService
@@ -79,10 +83,12 @@ def init_db_and_seed() -> None:
         _seed_service_types(db)
         _replace_legacy_maintenance_parameters(db)
         _seed_maintenance_parameters(db)
+        Session.commit(db)
         logger.info("Base de datos e información semilla verificadas correctamente.")
     except Exception as exc:
         db.rollback()
         logger.error(f"Error durante la inicialización de datos semilla: {exc}")
+        raise
     finally:
         db.close()
 

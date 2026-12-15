@@ -637,16 +637,20 @@ class ProductoService:
         except Exception:
             enviado = False
 
+        from app.core.transactions import current_transaction
+        encolado = enviado and current_transaction() is not None
         return {
             "venta_guardada": True,
             "comprobante_generado": True,
-            "sent": enviado,
+            "sent": enviado and not encolado,
+            "queued": encolado,
             "puede_reenviar": not enviado,
-            "estado_correo": "ENVIADO" if enviado else "FALLIDO",
+            "estado_correo": "ENCOLADO" if encolado else ("ENVIADO" if enviado else "FALLIDO"),
             "id_factura": payload.id_factura,
             "correo": correo,
             "total": total_calc,
             "mensaje": (
+                "Comprobante programado para envío al correo del cliente" if encolado else
                 "Comprobante enviado al correo del cliente"
                 if enviado
                 else "La venta quedó guardada, pero no se pudo enviar el correo. Puedes reintentar el envío sin repetir la venta."

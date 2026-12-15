@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 from app.main import app
 from app.core.database import Base, get_db
+from app.core.transactions import TransactionSession, register_request_session
 from app.core.security import create_access_token
 from app.core.access_policy import authorize_request
 from app.modules.usuarios.models import Usuario
@@ -44,7 +45,8 @@ def api(monkeypatch):
         db.add(Producto(id_producto=1, id_categoria=1, nombre="Filtro", codigo_personal="F-1", codigo_barras="123456789", stock=10, stock_minimo=2, costo=5, pvp=10))
         db.commit()
     def session():
-        with Session(engine) as db:
+        with TransactionSession(engine) as db:
+            register_request_session(db)
             yield db
     previous = app.dependency_overrides.copy()
     app.dependency_overrides[get_db] = session

@@ -38,7 +38,15 @@ class PermissionDeniedError(PermissionError):
 
 
 def register_exception_handlers(app: FastAPI) -> None:
-    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.exc import IntegrityError, OperationalError
+    @app.exception_handler(OperationalError)
+    async def database_transaction_handler(request: Request, exc: OperationalError):
+        from app.core.transactions import transaction_error
+        response = transaction_error(exc)
+        if response is not None:
+            return response
+        return JSONResponse(status_code=503, content={"error": "Base de datos temporalmente no disponible; no se confirmó la operación"})
+
     @app.exception_handler(IntegrityError)
     async def database_conflict_handler(request: Request, exc: IntegrityError):
         return JSONResponse(status_code=409, content={"error": "La operación entra en conflicto con un registro existente o sus referencias"})

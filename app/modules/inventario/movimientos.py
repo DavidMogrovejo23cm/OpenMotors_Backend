@@ -315,7 +315,7 @@ def registrar_escaneo(db, payload, entrada=True):
     if entrada and reg:
         if origen_norm != "DEVOLUCION_TALLER":
             raise BusinessValidationError("Las entradas vinculadas a órdenes deben registrarse como devolución")
-        if str(reg.estado_pago or "").upper() == "PAGADO":
+        if float(reg.monto_pagado or 0) > 0 or str(reg.estado_pago or "").upper() == "PAGADO":
             raise BusinessValidationError(
                 "Esta orden ya fue cobrada; devolver repuestos requiere confirmar la política de reembolso o nota de crédito (VAL-05)"
             )
@@ -350,6 +350,10 @@ def registrar_escaneo(db, payload, entrada=True):
             else {}
         ),
     )
+
+    if entrada and reg and origen_final == "DEVOLUCION_TALLER":
+        from app.modules.taller.repuestos_orden import descontar_devolucion
+        descontar_devolucion(db, reg, prod.id_producto, payload.cantidad, payload.id_usuario)
 
     gasto_registrado = None
     if entrada and getattr(payload, "registrar_gasto", False):

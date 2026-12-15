@@ -1,7 +1,7 @@
 from app.core.access_scope import scoped_query
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
-from sqlalchemy import Column, Integer, String, Numeric, DateTime, ForeignKey, UniqueConstraint
+from sqlalchemy import Column, Integer, String, Numeric, DateTime, ForeignKey, UniqueConstraint, CheckConstraint
 from sqlalchemy.orm import Session
 from app.core.database import Base
 from app.core.exceptions import BusinessValidationError
@@ -9,7 +9,7 @@ from app.modules.taller.estados import EstadoPago
 
 class PagoOrden(Base):
     __tablename__ = "pagos_orden"
-    __table_args__ = (UniqueConstraint("id_registro", "id_operacion"),)
+    __table_args__ = (UniqueConstraint("id_registro", "id_operacion"), CheckConstraint("monto > 0", name="ck_pagos_orden_monto"))
     id_operacion = Column(String(100), nullable=True)
     id_pago = Column(Integer, primary_key=True)
     id_registro = Column(Integer, ForeignKey("registros.id_registro"), nullable=False, index=True)
