@@ -304,7 +304,7 @@ class NotaDeVentaService:
         """
         Proceso 10: Preparar el cobro desglosando repuestos usados, mano de obra, horas del mecánico y cálculo de ganancia.
         """
-        reg = scoped_query(db, Registro).filter(Registro.id_registro == payload.id_registro).first()
+        reg = scoped_query(db, Registro).filter(Registro.id_registro == payload.id_registro).with_for_update(of=Registro).first()
         if not reg:
             raise EntityNotFoundError("Registro / Orden de taller", payload.id_registro)
 
@@ -410,7 +410,10 @@ class NotaDeVentaService:
 
         # Si no hubo items detallados, cobrar el costo_total registrado en la orden
         if not items_a_cobrar:
-            costo_base = float(reg.costo_total or 0.0)
+            # El total de la orden ya puede tener descuento. Reutilizar el bruto
+            # original evita descontar otra vez en cada preparación/reintento.
+            costo_base = (sum(float(it.subtotal or 0) for it in nota_existente.items)
+                          if nota_existente else float(reg.costo_total or 0.0))
             subtotal_mo = costo_base
             items_a_cobrar.append({
                 "tipo_item": "MANO_OBRA",
@@ -422,9 +425,11 @@ class NotaDeVentaService:
                 "costo_unitario": 0.0,
             })
 
-        descuento = float(payload.descuento or (presupuesto.descuento if presupuesto else 0.0) or 0.0)
+        descuento = float(payload.descuento if payload.descuento is not None else
+                          (nota_existente.descuento if nota_existente else
+                           (presupuesto.descuento if presupuesto else 0.0)) or 0.0)
         total_cobro = max(0.0, round(subtotal_rep + subtotal_mo - descuento, 2))
-        ganancia_neta = max(0.0, round(total_cobro - costo_rep_taller - pago_mec, 2))
+        ganancia_neta = round(total_cobro - costo_rep_taller - pago_mec, 2)
 
         # Crear o actualizar nota de venta
         if nota_existente and nota_existente.estado_pago == "PENDIENTE":

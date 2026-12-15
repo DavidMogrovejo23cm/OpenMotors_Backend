@@ -278,17 +278,21 @@ class FinanzasService:
             met = met_raw if met_raw in ("EFECTIVO", "TRANSFERENCIA", "TARJETA", "OTRO") else "SIN_CLASIFICAR"
             desglose_metodos[met] = round(desglose_metodos.get(met, 0.0) + m, 2)
 
-        # Incluir abonos históricos sin filas en pagos_orden sin clasificarlos indebidamente como efectivo
-        registros_con_pago_tabla = {p.id_registro for p in db.query(PagoOrden.id_registro).distinct().all()}
+        # El acumulado puede incluir abonos anteriores al historial de pagos.
+        # Conciliar contra TODOS los pagos, incluso al consultar solo un período.
+        pagos_por_orden = dict(db.query(PagoOrden.id_registro, func.sum(PagoOrden.monto))
+                              .group_by(PagoOrden.id_registro).all())
         for reg in db.query(Registro).filter(Registro.monto_pagado > 0).all():
-            if reg.id_registro in registros_con_pago_tabla:
+            monto_hist = round(float(reg.monto_pagado or 0) - float(pagos_por_orden.get(reg.id_registro, 0)), 2)
+            if monto_hist <= 0:
                 continue
-            ref_date = reg.fecha_facturado.date() if reg.fecha_facturado else reg.fecha
+            # Con pagos posteriores, fecha_facturado corresponde al último cobro;
+            # la fecha de la orden es la única referencia histórica conservada.
+            ref_date = reg.fecha if reg.id_registro in pagos_por_orden else (reg.fecha_facturado.date() if reg.fecha_facturado else reg.fecha)
             if fi and ref_date < fi:
                 continue
             if ff and ref_date > ff:
                 continue
-            monto_hist = float(reg.monto_pagado or 0.0)
             ingresos_servicios += monto_hist
             desglose_metodos["SIN_CLASIFICAR"] = round(desglose_metodos["SIN_CLASIFICAR"] + monto_hist, 2)
 

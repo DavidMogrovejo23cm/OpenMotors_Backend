@@ -1,10 +1,11 @@
-"""Contrato de trabajo/pagos y migración; bases aisladas en memoria."""
+"""Contrato de trabajo/pagos con transacciones reales en bases aisladas."""
 from decimal import Decimal
 import pytest
+from fastapi import Request
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, text, select, func
+from sqlalchemy import create_engine, text, select, func, event
 from sqlalchemy.orm import Session
-from sqlalchemy.pool import StaticPool
+from app.core.transactions import TransactionSession, register_request_session
 from app.main import app
 from app.core.database import Base, get_db
 from app.core.security import create_access_token
@@ -16,8 +17,16 @@ from app.modules.taller.models import Registro
 from app.modules.taller.pagos import PagoOrden
 
 @pytest.fixture
-def orden():
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+def orden(tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'pagos.sqlite'}", connect_args={"check_same_thread": False, "timeout": 10})
+    @event.listens_for(engine, 'connect')
+    def configure(conn, _):
+        conn.isolation_level = None
+        conn.execute('PRAGMA journal_mode=WAL')
+        conn.execute('PRAGMA foreign_keys=ON')
+    @event.listens_for(engine, 'begin')
+    def begin(conn):
+        conn.exec_driver_sql('BEGIN IMMEDIATE' if conn.get_execution_options().get('sqlite_tx_mode') == 'IMMEDIATE' else 'BEGIN')
     Base.metadata.create_all(engine)
     with Session(engine) as db:
         for i, name in [(1, "ADMIN"), (2, "CLIENTE")]:
@@ -29,8 +38,11 @@ def orden():
         db.flush()
         db.add(Registro(id_registro=1, id_vehiculo=1, costo_total=100, estado=0))
         db.commit()
-    def session():
-        with Session(engine) as db:
+    def session(request: Request):
+        with TransactionSession(engine, autoflush=False) as db:
+            register_request_session(db)
+            if request.method not in ('GET', 'HEAD', 'OPTIONS'):
+                db.connection(execution_options={'sqlite_tx_mode': 'IMMEDIATE'})
             yield db
     previous = app.dependency_overrides.copy()
     app.dependency_overrides[get_db] = session
@@ -100,6 +112,117 @@ def test_cliente_no_puede_registrar_cobros(orden):
     client, _, _ = orden
     headers = {"Authorization": "Bearer " + create_access_token(2, "CLIENTE", "CLIENTE@test.local")}
     assert client.post("/api/registros/1/pagos", json={"monto": 100}, headers=headers).status_code == 403
+
+
+def test_mitad_deuda_y_liquidacion_con_metodos_mixtos(orden):
+    client, headers, engine = orden
+    for key, metodo, monto, saldo in [("mitad", "EFECTIVO", 50, 50), ("resto", "TARJETA", 50, 0)]:
+        payload = {"monto": monto, "metodo_pago": metodo, "id_operacion": key}
+        for _ in range(2):
+            res = client.post("/api/registros/1/pagos", json=payload, headers=headers)
+            assert res.status_code == 201, res.text
+            assert res.json()["saldo_pendiente"] == saldo
+        deuda = client.get("/api/finanzas/deudas", headers=headers).json()
+        assert deuda["total_cartera_pendiente"] == saldo
+        resumen = client.get("/api/finanzas/resumen-periodo", headers=headers).json()
+        assert resumen["total_ingresos"] == 100 - saldo
+    assert resumen["desglose_metodos"]["EFECTIVO"] == 50
+    assert resumen["desglose_metodos"]["TARJETA"] == 50
+    with Session(engine) as db:
+        assert db.scalar(select(func.count()).select_from(PagoOrden)) == 2
+
+
+def test_abono_historico_se_conserva_al_cobrar_el_resto(orden):
+    from datetime import date
+    client, headers, engine = orden
+    with Session(engine) as db:
+        reg = db.get(Registro, 1)
+        reg.fecha = date(2020, 1, 10)
+        reg.monto_pagado = 50
+        reg.estado_pago = "PARCIAL"
+        db.commit()
+    res = client.post("/api/registros/1/pagos", json={"monto": 50, "metodo_pago": "TRANSFERENCIA", "id_operacion": "resto"}, headers=headers)
+    assert res.status_code == 201
+    assert res.json()["monto_pagado"] == 100
+    resumen = client.get("/api/finanzas/resumen-periodo", headers=headers).json()
+    assert resumen["total_ingresos"] == 100
+    assert resumen["desglose_metodos"]["SIN_CLASIFICAR"] == 50
+    historico = client.get("/api/finanzas/resumen-periodo?fecha_inicio=2020-01-01&fecha_fin=2020-01-31", headers=headers).json()
+    assert historico["total_ingresos"] == 50
+
+
+def test_preparar_cobro_conserva_descuento_y_no_esconde_perdidas(orden):
+    from app.modules.taller.models import BitacoraReparacion
+    client, headers, engine = orden
+    with Session(engine) as db:
+        db.add(BitacoraReparacion(id_registro=1, id_mecanico=1, horas_trabajadas=12, descripcion_trabajo="Trabajo"))
+        db.commit()
+    preparar = lambda **extra: client.post("/api/notas-venta/preparar", json={"id_registro": 1, **extra}, headers=headers)
+    primera = preparar(descuento=10).json()
+    assert primera["total"] == 90
+    assert primera["ganancia_neta_taller"] == -30
+    repetida = preparar().json()
+    assert repetida["id_nota_venta"] == primera["id_nota_venta"]
+    assert repetida["descuento"] == 10
+    assert repetida["total"] == 90
+    sin_descuento = preparar(descuento=0).json()
+    assert sin_descuento["total"] == 100
+
+
+def test_nota_venta_abonos_reintentos_y_sobrepago(orden):
+    client, headers, _ = orden
+    nota = client.post("/api/notas-venta/preparar", json={"id_registro": 1}, headers=headers).json()
+    url = f'/api/notas-venta/{nota["id_nota_venta"]}/confirmar-pago'
+    for key, monto, estado in [("primero", 50, "PARCIAL"), ("segundo", 50, "PAGADO")]:
+        payload = {"monto": monto, "metodo_pago": "EFECTIVO", "id_operacion": key}
+        for _ in range(2):
+            res = client.post(url, json=payload, headers=headers)
+            assert res.status_code == 200, res.text
+            assert res.json()["estado_pago"] == estado
+    res = client.post(url, json={"monto": 1, "metodo_pago": "EFECTIVO", "id_operacion": "exceso"}, headers=headers)
+    assert res.status_code == 400
+    reg = client.get("/api/registros/1", headers=headers).json()
+    assert reg["monto_pagado"] == 100
+    assert len(reg["pagos"]) == 2
+
+
+@pytest.mark.parametrize("monto,misma_clave,total,cantidad", [(50, True, 50, 1), (50, False, 100, 2), (80, False, 80, 1)])
+def test_cobros_simultaneos_no_duplican_ni_pierden_dinero(orden, monto, misma_clave, total, cantidad):
+    from concurrent.futures import ThreadPoolExecutor
+    client, headers, engine = orden
+    def pagar(i):
+        return client.post('/api/registros/1/pagos', json={
+            'monto': monto, 'metodo_pago': 'TRANSFERENCIA',
+            'id_operacion': 'misma' if misma_clave else f'pago-{i}',
+        }, headers=headers)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        respuestas = list(pool.map(pagar, range(2)))
+    assert sorted(r.status_code for r in respuestas) == ([201, 400] if monto == 80 else [201, 201])
+    with Session(engine) as db:
+        assert db.get(Registro, 1).monto_pagado == total
+        assert db.scalar(select(func.sum(PagoOrden.monto))) == Decimal(total)
+        assert db.scalar(select(func.count()).select_from(PagoOrden)) == cantidad
+
+
+def test_fallo_despues_de_caja_revierte_pago_y_saldo(orden, monkeypatch):
+    from app.core.exceptions import BusinessValidationError
+    from app.modules.finanzas.service import CajaService
+    from app.modules.finanzas.models import MovimientoCaja
+    client, headers, engine = orden
+    with Session(engine) as db:
+        CajaService.abrir_caja(db, 0, 'Prueba', 1)
+    original = CajaService.registrar_cobro_efectivo_si_abierta
+    def fallar(*args, **kwargs):
+        original(*args, **kwargs)
+        raise BusinessValidationError('Fallo simulado después del movimiento')
+    monkeypatch.setattr(CajaService, 'registrar_cobro_efectivo_si_abierta', fallar)
+    res = client.post('/api/registros/1/pagos', json={'monto': 50, 'metodo_pago': 'EFECTIVO', 'id_operacion': 'fallo'}, headers=headers)
+    assert res.status_code == 400
+    with Session(engine) as db:
+        assert db.get(Registro, 1).monto_pagado == 0
+        assert db.scalar(select(func.count()).select_from(PagoOrden)) == 0
+        assert db.scalar(select(func.count()).select_from(MovimientoCaja).where(MovimientoCaja.id_registro == 1)) == 0
+        assert CajaService.saldo_actual(db) == 0
 
 def test_migracion_conserva_estado_y_no_infiere_pago_de_factura():
     engine = create_engine("sqlite://")
