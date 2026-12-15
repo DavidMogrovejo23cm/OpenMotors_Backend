@@ -999,21 +999,39 @@ class ReservaRepuestoService:
                 "reservas_creadas": [],
             }
 
-        # Filtrar ítems que aún no tienen reserva activa/retirada
-        pendientes = []
-        for item in repuestos_aprobados:
-            existente = (
-                scoped_query(db, ReservaRepuesto)
-                .filter(
-                    ReservaRepuesto.id_item_presupuesto == item.id_item,
-                    ReservaRepuesto.estado.in_(["RESERVADO", "RETIRADO"]),
-                )
-                .first()
-            )
-            if not existente:
-                pendientes.append(item)
+        # Calcular cantidades faltantes por producto (evita duplicar reservas si se editó el presupuesto)
+        from app.modules.inventario.movimientos import consumo_neto
 
-        if not pendientes:
+        aprobado_por_prod: Dict[int, int] = {}
+        item_ref_por_prod: Dict[int, int] = {}
+        for item in repuestos_aprobados:
+            cant = int(item.cantidad or 1)
+            if cant <= 0 or float(item.cantidad) != cant:
+                raise BusinessValidationError("Los repuestos de inventario requieren unidades enteras positivas")
+            aprobado_por_prod[item.id_producto] = aprobado_por_prod.get(item.id_producto, 0) + cant
+            item_ref_por_prod.setdefault(item.id_producto, item.id_item)
+
+        reservado_activo_por_prod: Dict[int, int] = {}
+        for res_act in (
+            scoped_query(db, ReservaRepuesto)
+            .filter(
+                ReservaRepuesto.id_registro == presupuesto.id_registro,
+                ReservaRepuesto.estado == "RESERVADO",
+            )
+            .all()
+        ):
+            reservado_activo_por_prod[res_act.id_producto] = (
+                reservado_activo_por_prod.get(res_act.id_producto, 0) + int(res_act.cantidad or 0)
+            )
+
+        requerido_por_prod: Dict[int, int] = {}
+        for pid, cant_aprobada in aprobado_por_prod.items():
+            ya_cubierto = reservado_activo_por_prod.get(pid, 0) + consumo_neto(db, presupuesto.id_registro, pid)
+            faltante = max(0, cant_aprobada - ya_cubierto)
+            if faltante > 0:
+                requerido_por_prod[pid] = faltante
+
+        if not requerido_por_prod:
             return {
                 "exito": True,
                 "mensaje": "Todos los repuestos aprobados ya se encuentran reservados o retirados.",
@@ -1021,13 +1039,7 @@ class ReservaRepuestoService:
             }
 
         # Bloquear productos en orden ascendente de id_producto (anti-deadlock) y validar suma total por producto
-        productos_map = bloquear_productos_ordenados(db, [it.id_producto for it in pendientes])
-        requerido_por_prod: Dict[int, int] = {}
-        for item in pendientes:
-            cant = int(item.cantidad or 1)
-            if cant <= 0 or float(item.cantidad) != cant:
-                raise BusinessValidationError("Los repuestos de inventario requieren unidades enteras positivas")
-            requerido_por_prod[item.id_producto] = requerido_por_prod.get(item.id_producto, 0) + cant
+        productos_map = bloquear_productos_ordenados(db, list(requerido_por_prod.keys()))
 
         for pid in sorted(requerido_por_prod.keys()):
             prod = productos_map[pid]
@@ -1040,14 +1052,14 @@ class ReservaRepuestoService:
                 )
 
         reservas_creadas = []
-        for item in sorted(pendientes, key=lambda x: (x.id_producto, x.id_item)):
-            prod = productos_map[item.id_producto]
-            cant = int(item.cantidad or 1)
+        for pid in sorted(requerido_por_prod.keys()):
+            prod = productos_map[pid]
+            cant = requerido_por_prod[pid]
             prod.stock_reservado += cant
             nueva_reserva = ReservaRepuesto(
                 id_registro=presupuesto.id_registro,
                 id_presupuesto=presupuesto.id_presupuesto,
-                id_item_presupuesto=item.id_item,
+                id_item_presupuesto=item_ref_por_prod.get(pid),
                 id_producto=prod.id_producto,
                 cantidad=cant,
                 estado="RESERVADO",

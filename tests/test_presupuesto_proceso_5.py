@@ -261,3 +261,50 @@ def test_rechazo_presupuesto_con_cobro_diagnostico_proceso_5_2(client: TestClien
     reg_data = reg_res.json()
     assert reg_data["estado"] in (0, 1)
     assert reg_data["costo_total"] == 40.0
+
+
+def test_editar_presupuesto_y_aprobacion_directa(client: TestClient):
+    """Permite crear con aprobación directa y editar mano de obra/repuestos mientras no existan pagos."""
+    headers = get_auth_headers(client)
+
+    create_res = client.post(
+        "/api/presupuestos",
+        json={
+            "id_registro": 1,
+            "id_vehiculo": 1,
+            "aprobar_inmediatamente": True,
+            "descuento": 5.0,
+            "items": [
+                {"tipo_item": "MANO_OBRA", "descripcion": "Cambio de aceite", "cantidad": 1, "precio_unitario": 25.0},
+            ],
+        },
+        headers=headers,
+    )
+    assert create_res.status_code == 201, create_res.text
+    p = create_res.json()
+    assert p["estado"] == "APROBADO_TOTAL"
+    assert p["total_aprobado"] == 20.0
+
+    # Editar el presupuesto ya aprobado agregando un repuesto y ajustando descuento
+    upd_res = client.put(
+        f"/api/presupuestos/{p['id_presupuesto']}",
+        json={
+            "descuento": 0.0,
+            "observaciones": "Se añadió filtro de aceite durante el trabajo",
+            "items": [
+                {"tipo_item": "MANO_OBRA", "descripcion": "Cambio de aceite", "cantidad": 1, "precio_unitario": 25.0},
+                {"tipo_item": "REPUESTO", "descripcion": "Filtro de aceite", "cantidad": 1, "precio_unitario": 15.0},
+            ],
+        },
+        headers=headers,
+    )
+    assert upd_res.status_code == 200, upd_res.text
+    updated = upd_res.json()
+    assert updated["estado"] == "APROBADO_TOTAL"
+    assert updated["total_presupuestado"] == 40.0
+    assert updated["total_aprobado"] == 40.0
+    assert len(updated["items"]) == 2
+
+    reg_res = client.get("/api/registros/1", headers=headers)
+    assert reg_res.status_code == 200
+    assert reg_res.json()["costo_total"] == 40.0

@@ -179,6 +179,7 @@ class PresupuestoCreate(BaseModel):
     descuento: Optional[FloatSinBool] = Field(default=0, ge=0, allow_inf_nan=False)
     costo_diagnostico: Optional[FloatSinBool] = Field(default=0.0, ge=0, allow_inf_nan=False, validation_alias=AliasChoices("costo_diagnostico", "costoDiagnostico"))
     observaciones: Optional[str] = None
+    aprobar_inmediatamente: Optional[bool] = Field(default=False, validation_alias=AliasChoices("aprobar_inmediatamente", "aprobarInmediatamente"))
     items: List[ItemPresupuestoInput] = []
 
 
@@ -188,6 +189,7 @@ class PresupuestoUpdate(BaseModel):
     descuento: Optional[FloatSinBool] = Field(default=None, ge=0.0, allow_inf_nan=False)
     costo_diagnostico: Optional[FloatSinBool] = Field(default=None, ge=0.0, allow_inf_nan=False, validation_alias=AliasChoices("costo_diagnostico", "costoDiagnostico"))
     observaciones: Optional[str] = None
+    aprobar_inmediatamente: Optional[bool] = Field(default=False, validation_alias=AliasChoices("aprobar_inmediatamente", "aprobarInmediatamente"))
     items: Optional[List[ItemPresupuestoInput]] = None
 
 

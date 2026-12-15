@@ -37,9 +37,13 @@ def test_escanear_antes_de_retirar_y_repetir_operacion_es_seguro(api):
     for _ in range(2):request_ok(client,"POST","/api/kardex/salida",h[1],payload)
     assert client.post("/api/kardex/salida",headers=h[1],json={**payload,"cantidad":2}).status_code==409
     request_ok(client,"POST","/api/reservas/presupuesto/1",h[1])
-    reserva=client.get("/api/reservas/registro/1",headers=h[1]).json()[0]
-    result=request_ok(client,"POST",f"/api/reservas/{reserva['id_reserva']}/retirar",h[1])
-    assert result["movimiento_kardex"] is None
+    # El repuesto ya fue consumido por escaneo: no debe crearse una reserva duplicada
+    reservas=client.get("/api/reservas/registro/1",headers=h[1]).json()
+    activas=[r for r in reservas if r["estado"]=="RESERVADO"]
+    for reserva in activas:
+        result=request_ok(client,"POST",f"/api/reservas/{reserva['id_reserva']}/retirar",h[1])
+        assert result["movimiento_kardex"] is None
+    assert activas==[]
     assert client.get("/api/productos/1",headers=h[1]).json()["stock"]==9
 
 def test_stock_reservado_y_devoluciones_no_se_pueden_duplicar(api):
