@@ -1460,6 +1460,17 @@ class PresupuestoService:
             reg.costo_total = presupuesto.total_aprobado
             if reg.estado == EstadoOrden.PENDIENTE or (reg.flujo_integrado and reg.estado == EstadoOrden.FINALIZADA):
                 aplicar_estado(reg, EstadoOrden.EN_PROCESO)
+            if bool(getattr(payload, "consumir_repuestos", False)):
+                db.flush()
+                from app.modules.taller.repuestos_orden import sincronizar_consumo_repuestos_orden
+                actor = db.info.get("actor")
+                sincronizar_consumo_repuestos_orden(
+                    db,
+                    reg,
+                    actor.id_usuario if actor else None,
+                    origen="PRESUPUESTO_APROBADO",
+                    permitir_devolucion=False,
+                )
 
         db.commit()
         db.refresh(presupuesto)
@@ -1483,9 +1494,11 @@ class PresupuestoService:
             raise BusinessValidationError("Este presupuesto fue rechazado; crea uno nuevo para volver a cotizar")
 
         aprobar_directo = bool(getattr(payload, "aprobar_inmediatamente", False))
+        consumir_auto = bool(getattr(payload, "consumir_repuestos", False))
         ya_aprobado = p.estado in ("APROBADO_TOTAL", "APROBADO_PARCIAL")
         queda_aprobado = ya_aprobado or aprobar_directo
         total_anterior = float(p.total_aprobado if ya_aprobado else p.total_presupuestado or 0.0)
+        productos_candidatos: set[int] = set()
 
         if payload.descuento is not None:
             p.descuento = float(payload.descuento)
@@ -1504,7 +1517,8 @@ class PresupuestoService:
                     raise BusinessValidationError("Los repuestos de inventario requieren unidades enteras")
 
             # Validar que no se reduzcan por debajo de lo ya retirado/consumido en bodega
-            from app.modules.inventario.movimientos import consumo_neto, liberar_reservas_orden
+            # (si consumir_repuestos=True y queda aprobado, el excedente se devuelve automáticamente)
+            from app.modules.inventario.movimientos import consumo_neto
             from app.modules.inventario.models import Producto, ReservaRepuesto
 
             danos_aprobados_prod: Dict[int, int] = {}
@@ -1522,16 +1536,18 @@ class PresupuestoService:
                     nuevos_por_prod[item.id_producto] = nuevos_por_prod.get(item.id_producto, 0) + int(item.cantidad)
 
             previos_por_prod = {it.id_producto for it in (p.items or []) if it.id_producto}
-            for pid in sorted(previos_por_prod | set(nuevos_por_prod.keys())):
-                consumido = consumo_neto(db, reg.id_registro, pid)
-                cupo_nuevo = nuevos_por_prod.get(pid, 0) + danos_aprobados_prod.get(pid, 0)
-                if consumido > cupo_nuevo:
-                    prod = db.query(Producto).filter(Producto.id_producto == pid).first()
-                    nombre_prod = prod.nombre if prod else f"Producto #{pid}"
-                    raise BusinessValidationError(
-                        f"Ya se retiraron {consumido} unidad(es) de '{nombre_prod}' en esta orden. "
-                        f"Devuelve el repuesto en bodega antes de reducirlo a {cupo_nuevo}."
-                    )
+            productos_candidatos = previos_por_prod | set(nuevos_por_prod.keys())
+            if not (consumir_auto and queda_aprobado):
+                for pid in sorted(productos_candidatos):
+                    consumido = consumo_neto(db, reg.id_registro, pid)
+                    cupo_nuevo = nuevos_por_prod.get(pid, 0) + danos_aprobados_prod.get(pid, 0)
+                    if consumido > cupo_nuevo:
+                        prod = db.query(Producto).filter(Producto.id_producto == pid).first()
+                        nombre_prod = prod.nombre if prod else f"Producto #{pid}"
+                        raise BusinessValidationError(
+                            f"Ya se retiraron {consumido} unidad(es) de '{nombre_prod}' en esta orden. "
+                            f"Devuelve el repuesto en bodega antes de reducirlo a {cupo_nuevo}."
+                        )
 
             # Si había reservas activas (aún no retiradas) cuyo total excede la nueva cantidad, liberar el excedente
             reservas_activas = (
@@ -1626,6 +1642,18 @@ class PresupuestoService:
                     reg,
                     actor.id_usuario if actor else None,
                     f"Presupuesto #{p.numero_presupuesto} modificado",
+                )
+            if consumir_auto:
+                db.flush()
+                from app.modules.taller.repuestos_orden import sincronizar_consumo_repuestos_orden
+                actor = db.info.get("actor")
+                sincronizar_consumo_repuestos_orden(
+                    db,
+                    reg,
+                    actor.id_usuario if actor else None,
+                    origen="PRESUPUESTO_APROBADO",
+                    permitir_devolucion=True,
+                    productos_candidatos=productos_candidatos,
                 )
         else:
             p.total_aprobado = 0.0
@@ -1734,6 +1762,17 @@ class PresupuestoService:
                 # Iniciar una orden pendiente tras aprobar el presupuesto.
                 if reg.estado == EstadoOrden.PENDIENTE or (reg.flujo_integrado and reg.estado == EstadoOrden.FINALIZADA):
                     aplicar_estado(reg, EstadoOrden.EN_PROCESO)
+                if bool(getattr(payload, "consumir_repuestos", False)):
+                    db.flush()
+                    from app.modules.taller.repuestos_orden import sincronizar_consumo_repuestos_orden
+                    actor = db.info.get("actor")
+                    sincronizar_consumo_repuestos_orden(
+                        db,
+                        reg,
+                        actor.id_usuario if actor else None,
+                        origen="PRESUPUESTO_APROBADO",
+                        permitir_devolucion=False,
+                    )
 
         elif decision == "APROBADO_PARCIAL":
             p.estado = "APROBADO_PARCIAL"
@@ -1758,6 +1797,17 @@ class PresupuestoService:
                 reg.costo_total = p.total_aprobado
                 if reg.estado == EstadoOrden.PENDIENTE or (reg.flujo_integrado and reg.estado == EstadoOrden.FINALIZADA):
                     aplicar_estado(reg, EstadoOrden.EN_PROCESO)
+                if bool(getattr(payload, "consumir_repuestos", False)):
+                    db.flush()
+                    from app.modules.taller.repuestos_orden import sincronizar_consumo_repuestos_orden
+                    actor = db.info.get("actor")
+                    sincronizar_consumo_repuestos_orden(
+                        db,
+                        reg,
+                        actor.id_usuario if actor else None,
+                        origen="PRESUPUESTO_APROBADO",
+                        permitir_devolucion=False,
+                    )
 
         elif decision == "RECHAZADO":
             p.estado = "RECHAZADO"
@@ -1983,6 +2033,16 @@ class ReparacionService:
             registrar_cambio_relevante_trabajo(
                 db, reg, actor_id, f"Daño adicional #{dano.id_dano} aprobado por cliente"
             )
+            if dano.id_producto and bool(getattr(payload, "consumir_repuestos", False)):
+                db.flush()
+                from app.modules.taller.repuestos_orden import sincronizar_consumo_repuestos_orden
+                sincronizar_consumo_repuestos_orden(
+                    db,
+                    reg,
+                    actor_id,
+                    origen="DANO_ADICIONAL_APROBADO",
+                    permitir_devolucion=False,
+                )
         registrar_auditoria(
             db, actor_id, "DANO_ADICIONAL_RESPONDIDO", "DanoAdicional", dano.id_dano,
             f"Orden #{dano.id_registro}: daño adicional #{dano.id_dano} {dano.estado}",
@@ -2022,6 +2082,19 @@ class ReparacionService:
             raise EntityNotFoundError("Registro de taller", payload.id_registro)
 
         from app.modules.taller.flujo import validar_etapa
+        if bool(getattr(payload, "consumir_repuestos", False)):
+            if reg.estado not in (EstadoOrden.EN_PROCESO, EstadoOrden.FINALIZADA):
+                raise BusinessValidationError("El control requiere una orden en proceso o finalizada")
+            from app.modules.taller.repuestos_orden import sincronizar_consumo_repuestos_orden
+            actor = db.info.get("actor")
+            actor_id = actor.id_usuario if actor else (payload.id_revisor or reg.id_encargado)
+            sincronizar_consumo_repuestos_orden(
+                db,
+                reg,
+                actor_id,
+                origen="CONSUMO_AUTOMATICO_ORDEN",
+                permitir_devolucion=False,
+            )
         validar_etapa(db, reg, "calidad")
         if reg.estado not in (EstadoOrden.EN_PROCESO, EstadoOrden.FINALIZADA):
             raise BusinessValidationError("El control requiere una orden en proceso o finalizada")
@@ -2031,9 +2104,17 @@ class ReparacionService:
         accion = "APROBADO_LISTO" if paso else "DEVUELTO_A_MECANICO"
 
         ahora = datetime.now()
+        from datetime import timedelta
         if getattr(reg, "ultimo_cambio_trabajo", None) and ahora <= reg.ultimo_cambio_trabajo:
-            from datetime import timedelta
             ahora = reg.ultimo_cambio_trabajo + timedelta(microseconds=1)
+        from app.modules.inventario.models import MovimientoKardex
+        ultimo_mov = (
+            db.query(func.max(MovimientoKardex.fecha))
+            .filter(MovimientoKardex.id_registro == reg.id_registro)
+            .scalar()
+        )
+        if ultimo_mov and ahora <= ultimo_mov:
+            ahora = ultimo_mov + timedelta(microseconds=1)
 
         control = ControlCalidad(
             id_registro=payload.id_registro,

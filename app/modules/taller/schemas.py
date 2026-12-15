@@ -180,6 +180,7 @@ class PresupuestoCreate(BaseModel):
     costo_diagnostico: Optional[FloatSinBool] = Field(default=0.0, ge=0, allow_inf_nan=False, validation_alias=AliasChoices("costo_diagnostico", "costoDiagnostico"))
     observaciones: Optional[str] = None
     aprobar_inmediatamente: Optional[bool] = Field(default=False, validation_alias=AliasChoices("aprobar_inmediatamente", "aprobarInmediatamente"))
+    consumir_repuestos: Optional[bool] = Field(default=False, validation_alias=AliasChoices("consumir_repuestos", "consumirRepuestos"))
     items: List[ItemPresupuestoInput] = []
 
 
@@ -190,6 +191,7 @@ class PresupuestoUpdate(BaseModel):
     costo_diagnostico: Optional[FloatSinBool] = Field(default=None, ge=0.0, allow_inf_nan=False, validation_alias=AliasChoices("costo_diagnostico", "costoDiagnostico"))
     observaciones: Optional[str] = None
     aprobar_inmediatamente: Optional[bool] = Field(default=False, validation_alias=AliasChoices("aprobar_inmediatamente", "aprobarInmediatamente"))
+    consumir_repuestos: Optional[bool] = Field(default=False, validation_alias=AliasChoices("consumir_repuestos", "consumirRepuestos"))
     items: Optional[List[ItemPresupuestoInput]] = None
 
 
@@ -204,6 +206,7 @@ class PresupuestoDecisionRequest(BaseModel):
     cobrar_solo_diagnostico: Optional[bool] = Field(
         default=False, validation_alias=AliasChoices("cobrar_solo_diagnostico", "cobrarSoloDiagnostico")
     )
+    consumir_repuestos: Optional[bool] = Field(default=False, validation_alias=AliasChoices("consumir_repuestos", "consumirRepuestos"))
 
 
 class BitacoraReparacionCreate(BaseModel):
@@ -237,6 +240,7 @@ class DanoAdicionalDecisionRequest(BaseModel):
 
     aprobado: bool
     observaciones_cliente: Optional[str] = Field(default=None, validation_alias=AliasChoices("observaciones_cliente", "observacionesCliente"))
+    consumir_repuestos: Optional[bool] = Field(default=False, validation_alias=AliasChoices("consumir_repuestos", "consumirRepuestos"))
 
 
 class ControlCalidadCreate(BaseModel):
@@ -248,6 +252,7 @@ class ControlCalidadCreate(BaseModel):
     paso_inspeccion: bool = Field(..., validation_alias=AliasChoices("paso_inspeccion", "pasoInspeccion"))
     escaner_utilizado: Optional[str] = Field(default=None, validation_alias=AliasChoices("escaner_utilizado", "escanerUtilizado"))
     codigos_dtc_detectados: Optional[str] = Field(default="Sin códigos de falla", validation_alias=AliasChoices("codigos_dtc_detectados", "codigosDtcDetectados"))
+    consumir_repuestos: Optional[bool] = Field(default=False, validation_alias=AliasChoices("consumir_repuestos", "consumirRepuestos"))
     observaciones: Optional[str] = None
     motivo_devolucion: Optional[str] = Field(default=None, validation_alias=AliasChoices("motivo_devolucion", "motivoDevolucion"))
 

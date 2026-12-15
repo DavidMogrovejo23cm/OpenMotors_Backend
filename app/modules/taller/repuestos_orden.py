@@ -4,11 +4,14 @@ from app.core.access_scope import scoped_query
 from app.core.exceptions import BusinessValidationError
 from app.modules.taller.models import Presupuesto, ItemPresupuesto
 from app.modules.facturacion.models import NotaDeVenta
+from app.modules.inventario.models import MovimientoKardex
 from app.modules.inventario.movimientos import (
-    bloquear_orden, bloquear_producto, make_operation_key, cached,
-    OperacionInventario, consumo_neto, asegurar_consumo,
+    bloquear_orden, bloquear_producto, bloquear_productos_ordenados, make_operation_key, cached,
+    OperacionInventario, consumo_neto, asegurar_consumo, mover,
 )
-from app.modules.taller.flujo import validar_etapa, registrar_cambio_relevante_trabajo
+from app.modules.taller.flujo import (
+    validar_etapa, registrar_cambio_relevante_trabajo, obtener_cupo_repuestos_aprobados,
+)
 from app.modules.sistema.auditoria import registrar_auditoria
 
 
@@ -68,11 +71,98 @@ def agregar_y_utilizar(db, id_registro, payload, actor_id):
         from app.modules.taller.estados import aplicar_estado, EstadoOrden
         aplicar_estado(reg, EstadoOrden.EN_PROCESO)
     actual = consumo_neto(db, id_registro, prod.id_producto)
-    asegurar_consumo(db, id_registro, prod.id_producto, actual + payload.cantidad, 'TALLER_ORDEN', actor_id)
+    cupo_prod = obtener_cupo_repuestos_aprobados(db, id_registro).get(prod.id_producto, 0)
+    objetivo = max(actual + payload.cantidad, cupo_prod)
+    asegurar_consumo(
+        db,
+        id_registro,
+        prod.id_producto,
+        objetivo,
+        'TALLER_ORDEN',
+        actor_id,
+        cerrar_reservas=True,
+    )
     result = {'exito': True, 'presupuesto': p.to_dict()}
     db.add(OperacionInventario(clave=key, huella=fingerprint, resultado=result))
     db.commit()
     return result
+
+
+def sincronizar_consumo_repuestos_orden(
+    db,
+    reg,
+    actor_id: int | None,
+    *,
+    origen: str = 'PRESUPUESTO_APROBADO',
+    permitir_devolucion: bool = False,
+    productos_candidatos: set[int] | None = None,
+) -> dict[str, int]:
+    """Sincroniza automáticamente el inventario con el cupo aprobado de repuestos de la orden.
+
+    - Si el cupo aprobado supera lo ya consumido en Kardex, descuenta la diferencia de forma
+      idempotente y cierra reservas activas equivalentes.
+    - Si `permitir_devolucion=True` y se redujeron o quitaron repuestos aprobados antes del cobro,
+      devuelve automáticamente el excedente al inventario mediante una ENTRADA en Kardex.
+    """
+    if not reg:
+        return {'consumidos': 0, 'devueltos': 0}
+
+    cupo_aprobado = obtener_cupo_repuestos_aprobados(db, reg.id_registro)
+    candidatos: set[int] = set(cupo_aprobado.keys())
+    if permitir_devolucion:
+        if productos_candidatos:
+            candidatos.update(int(pid) for pid in productos_candidatos if pid)
+        movs_pids = (
+            db.query(MovimientoKardex.id_producto)
+            .filter(MovimientoKardex.id_registro == reg.id_registro)
+            .distinct()
+            .all()
+        )
+        candidatos.update(int(row[0]) for row in movs_pids if row[0] is not None)
+
+    if not candidatos:
+        return {'consumidos': 0, 'devueltos': 0}
+
+    bloquear_orden(db, reg.id_registro)
+    productos_map = bloquear_productos_ordenados(db, candidatos)
+
+    total_consumidos = 0
+    total_devueltos = 0
+    for pid in sorted(candidatos):
+        prod = productos_map[pid]
+        requerido = int(cupo_aprobado.get(pid, 0))
+        consumido = consumo_neto(db, reg.id_registro, pid)
+
+        if requerido > consumido:
+            if prod.activo is False:
+                raise BusinessValidationError(
+                    f"El producto '{prod.nombre}' está desactivado y no puede consumirse"
+                )
+            asegurar_consumo(
+                db,
+                reg.id_registro,
+                pid,
+                requerido,
+                origen=origen,
+                usuario=actor_id,
+                cerrar_reservas=True,
+            )
+            total_consumidos += requerido - consumido
+        elif permitir_devolucion and consumido > requerido:
+            exceso = consumido - requerido
+            mover(
+                db,
+                prod,
+                exceso,
+                'DEVOLUCION_PRESUPUESTO',
+                usuario=actor_id,
+                orden=reg.id_registro,
+                motivo=f'Devolución automática por ajuste de presupuesto en orden #{reg.id_registro}',
+            )
+            total_devueltos += exceso
+
+    db.flush()
+    return {'consumidos': total_consumidos, 'devueltos': total_devueltos}
 
 
 def descontar_devolucion(db, reg, producto, cantidad, actor_id):
