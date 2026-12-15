@@ -17,7 +17,7 @@ class Tipo(Base):
     concepto_cantidad = Column("concepto_cantidad", Integer, nullable=True, default=1)
     concepto_precio_unitario = Column("concepto_precio_unitario", Float, nullable=True, default=0.0)
 
-    producto = relationship("Producto", lazy="joined")
+    producto = relationship("Producto", lazy="selectin")
 
     def to_dict(self) -> dict:
         prod_dict = self.producto.to_dict() if self.producto else None
@@ -66,10 +66,10 @@ class Registro(Base):
     motivo_ajuste_estimacion = Column(String(500), nullable=True)
     ultimo_cambio_trabajo = Column("ultimo_cambio_trabajo", DateTime, nullable=True)
 
-    vehiculo = relationship("Vehiculo", lazy="joined")
-    encargado = relationship("Usuario", foreign_keys=[id_encargado], lazy="joined")
-    tipo = relationship("Tipo", lazy="joined")
-    factura = relationship("Factura", lazy="joined")
+    vehiculo = relationship("Vehiculo", lazy="selectin")
+    encargado = relationship("Usuario", foreign_keys=[id_encargado], lazy="selectin")
+    tipo = relationship("Tipo", lazy="selectin")
+    factura = relationship("Factura", lazy="selectin")
 
     def to_raw_dict(self) -> dict:
         return {
@@ -117,16 +117,16 @@ class DiagnosticoVehiculo(Base):
     problemas_adicionales = Column("problemas_adicionales", String(2000), nullable=True)
     fotos_problemas = Column("fotos_problemas", String(3000), nullable=True)
 
-    vehiculo = relationship("Vehiculo", lazy="joined")
-    mecanico = relationship("Usuario", foreign_keys=[id_mecanico], lazy="joined")
-    registro = relationship("Registro", foreign_keys=[id_registro], lazy="joined")
-    recepcion = relationship("RecepcionVehiculo", foreign_keys=[id_recepcion], lazy="joined")
+    vehiculo = relationship("Vehiculo", lazy="selectin")
+    mecanico = relationship("Usuario", foreign_keys=[id_mecanico], lazy="selectin")
+    registro = relationship("Registro", foreign_keys=[id_registro], lazy="select")
+    recepcion = relationship("RecepcionVehiculo", foreign_keys=[id_recepcion], lazy="select")
 
     detalles = relationship(
         "DetalleDiagnostico",
         back_populates="diagnostico",
         cascade="all, delete-orphan",
-        lazy="joined",
+        lazy="selectin",
     )
 
     def to_dict(self) -> dict:
@@ -204,9 +204,9 @@ class RecepcionVehiculo(Base):
     firma_cliente = Column("firma_cliente", String(10000), nullable=True)
     observaciones = Column("observaciones", String(1000), nullable=True)
 
-    vehiculo = relationship("Vehiculo", lazy="joined")
-    encargado = relationship("Usuario", foreign_keys=[id_encargado], lazy="joined")
-    registro = relationship("Registro", foreign_keys=[id_registro], lazy="joined")
+    vehiculo = relationship("Vehiculo", lazy="selectin")
+    encargado = relationship("Usuario", foreign_keys=[id_encargado], lazy="selectin")
+    registro = relationship("Registro", foreign_keys=[id_registro], lazy="select")
 
     @property
     def faltantes(self) -> list[str]:
@@ -234,7 +234,7 @@ class RecepcionVehiculo(Base):
         return len(self.faltantes) == 0
 
     def to_dict(self) -> dict:
-        v_dict = self.vehiculo.to_dict() if self.vehiculo else None
+        v_dict = self.vehiculo.to_dict(include_image=False) if self.vehiculo else None
         return {
             "id_recepcion": self.id_recepcion,
             "id_vehiculo": self.id_vehiculo,
@@ -281,10 +281,10 @@ class Presupuesto(Base):
     observaciones = Column("observaciones", String(1000), nullable=True)
     motivo_rechazo_ajuste = Column("motivo_rechazo_ajuste", String(1000), nullable=True)
 
-    registro = relationship("Registro", lazy="joined")
-    vehiculo = relationship("Vehiculo", lazy="joined")
-    diagnostico = relationship("DiagnosticoVehiculo", lazy="joined")
-    usuario = relationship("Usuario", foreign_keys=[id_usuario], lazy="joined")
+    registro = relationship("Registro", lazy="select")
+    vehiculo = relationship("Vehiculo", lazy="selectin")
+    diagnostico = relationship("DiagnosticoVehiculo", lazy="select")
+    usuario = relationship("Usuario", foreign_keys=[id_usuario], lazy="selectin")
     items = relationship("ItemPresupuesto", back_populates="presupuesto", cascade="all, delete-orphan", lazy="selectin")
 
     def to_dict(self) -> dict:
@@ -293,7 +293,7 @@ class Presupuesto(Base):
             "numero_presupuesto": self.numero_presupuesto,
             "id_registro": self.id_registro,
             "id_vehiculo": self.id_vehiculo,
-            "vehiculo": self.vehiculo.to_dict() if self.vehiculo else None,
+            "vehiculo": self.vehiculo.to_dict(include_image=False) if self.vehiculo else None,
             "id_diagnostico": self.id_diagnostico,
             "id_usuario": self.id_usuario,
             "nombre_asesor": self.usuario.nombre_completo if self.usuario else None,
@@ -328,7 +328,7 @@ class ItemPresupuesto(Base):
     es_adicional = Column("es_adicional", Boolean, nullable=False, default=False)
 
     presupuesto = relationship("Presupuesto", back_populates="items")
-    producto = relationship("Producto", lazy="joined")
+    producto = relationship("Producto", lazy="selectin")
 
     def to_dict(self) -> dict:
         prod_dict = self.producto.to_dict() if self.producto else None
@@ -362,8 +362,8 @@ class BitacoraReparacion(Base):
     fotos_evidencia = Column("fotos_evidencia", String(3000), nullable=True)
     repuestos_instalados = Column("repuestos_instalados", String(1000), nullable=True)
 
-    registro = relationship("Registro", lazy="joined")
-    mecanico = relationship("Usuario", lazy="joined")
+    registro = relationship("Registro", lazy="select")
+    mecanico = relationship("Usuario", lazy="selectin")
 
     def to_dict(self) -> dict:
         fotos = [f.strip() for f in (self.fotos_evidencia or "").split(",") if f.strip()]
@@ -400,9 +400,9 @@ class DanoAdicional(Base):
     fecha_respuesta = Column("fecha_respuesta", DateTime, nullable=True)
     observaciones_cliente = Column("observaciones_cliente", String(500), nullable=True)
 
-    registro = relationship("Registro", lazy="joined")
-    mecanico = relationship("Usuario", lazy="joined")
-    producto = relationship("Producto", lazy="joined")
+    registro = relationship("Registro", lazy="select")
+    mecanico = relationship("Usuario", lazy="selectin")
+    producto = relationship("Producto", lazy="selectin")
 
     def to_dict(self) -> dict:
         fotos = [f.strip() for f in (self.fotos_evidencia or "").split(",") if f.strip()]
@@ -442,8 +442,8 @@ class ControlCalidad(Base):
     motivo_devolucion = Column("motivo_devolucion", String(1000), nullable=True)
     accion_tomada = Column("accion_tomada", String(50), nullable=False, default="APROBADO_LISTO")  # APROBADO_LISTO | DEVUELTO_A_MECANICO
 
-    registro = relationship("Registro", lazy="joined")
-    revisor = relationship("Usuario", lazy="joined")
+    registro = relationship("Registro", lazy="select")
+    revisor = relationship("Usuario", lazy="selectin")
 
     def to_dict(self) -> dict:
         return {
@@ -479,9 +479,9 @@ class EntregaVehiculo(Base):
     cedula_recibe = Column("cedula_recibe", String(30), nullable=True)
     observaciones = Column("observaciones", String(500), nullable=True)
 
-    registro = relationship("Registro", lazy="joined")
-    vehiculo = relationship("Vehiculo", lazy="joined")
-    usuario_entrega = relationship("Usuario", lazy="joined")
+    registro = relationship("Registro", lazy="select")
+    vehiculo = relationship("Vehiculo", lazy="selectin")
+    usuario_entrega = relationship("Usuario", lazy="selectin")
 
     def to_dict(self) -> dict:
         return {
@@ -518,8 +518,8 @@ class TrabajoSolicitado(Base):
     fecha_creacion = Column("fecha_creacion", DateTime, nullable=False, default=datetime.now)
     fecha_actualizacion = Column("fecha_actualizacion", DateTime, nullable=False, default=datetime.now, onupdate=datetime.now)
 
-    registro = relationship("Registro", lazy="joined")
-    autor = relationship("Usuario", foreign_keys=[creado_por], lazy="joined")
+    registro = relationship("Registro", lazy="select")
+    autor = relationship("Usuario", foreign_keys=[creado_por], lazy="selectin")
 
     def to_dict(self) -> dict:
         return {
@@ -553,9 +553,9 @@ class OrdenMecanico(Base):
     fecha_asignacion = Column("fecha_asignacion", DateTime, nullable=False, default=datetime.now)
     fecha_retiro = Column("fecha_retiro", DateTime, nullable=True)
 
-    registro = relationship("Registro", lazy="joined")
-    mecanico = relationship("Usuario", foreign_keys=[id_mecanico], lazy="joined")
-    asignador = relationship("Usuario", foreign_keys=[asignado_por], lazy="joined")
+    registro = relationship("Registro", lazy="select")
+    mecanico = relationship("Usuario", foreign_keys=[id_mecanico], lazy="selectin")
+    asignador = relationship("Usuario", foreign_keys=[asignado_por], lazy="selectin")
 
     def to_dict(self) -> dict:
         return {
@@ -584,7 +584,7 @@ class RecomendacionOrden(Base):
     descripcion = Column("descripcion", String(1000), nullable=False)
     fecha = Column("fecha", DateTime, nullable=False, default=datetime.now)
 
-    mecanico = relationship("Usuario", foreign_keys=[id_mecanico], lazy="joined")
+    mecanico = relationship("Usuario", foreign_keys=[id_mecanico], lazy="selectin")
 
     def to_dict(self) -> dict:
         return {
@@ -612,7 +612,7 @@ class EnlaceSeguimiento(Base):
     revocado = Column("revocado", Boolean, nullable=False, default=False, index=True)
     fecha_revocacion = Column("fecha_revocacion", DateTime, nullable=True)
 
-    registro = relationship("Registro", lazy="joined")
+    registro = relationship("Registro", lazy="select")
 
     def to_dict(self) -> dict:
         vigente = (not self.revocado) and (self.fecha_expiracion is None or self.fecha_expiracion > datetime.now())

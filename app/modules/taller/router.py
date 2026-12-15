@@ -19,6 +19,7 @@ from app.modules.taller.schemas import (
     RecepcionCreate,
     RecepcionUpdate,
     PresupuestoCreate,
+    PresupuestoUpdate,
     PresupuestoDecisionRequest,
     BitacoraReparacionCreate,
     BitacoraReparacionUpdate,
@@ -205,7 +206,7 @@ def listar_registros(
 
 @registros_router.get("/resumen")
 def listar_resumen_registros(db: Session = Depends(get_db)):
-    return RegistroService.listar_todos_dto(db)
+    return RegistroService.listar_todos_dto(db, incluir_imagen=False)
 
 
 @registros_router.get("/cliente/{id_cliente}")
@@ -468,6 +469,20 @@ def listar_presupuestos(db: Session = Depends(get_db)):
 def obtener_presupuesto(id_presupuesto: int, db: Session = Depends(get_db)):
     try:
         return PresupuestoService.obtener_por_id(db, id_presupuesto)
+    except EntityNotFoundError:
+        return Response(status_code=status.HTTP_404_NOT_FOUND)
+
+
+@presupuestos_router.put("/{id_presupuesto}")
+def actualizar_presupuesto(
+    id_presupuesto: int,
+    payload: PresupuestoUpdate,
+    db: Session = Depends(get_db),
+    _: CurrentUser = Depends(require_roles("ADMIN")),
+):
+    """Permite editar conceptos, repuestos, precios, descuento y observaciones de un presupuesto mientras la orden no tenga pagos ni haya sido entregada."""
+    try:
+        return PresupuestoService.actualizar(db, id_presupuesto, payload)
     except EntityNotFoundError:
         return Response(status_code=status.HTTP_404_NOT_FOUND)
 

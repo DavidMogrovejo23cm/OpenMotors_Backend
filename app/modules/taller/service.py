@@ -253,7 +253,12 @@ class RegistroService:
         return RegistroService.construir_listado_dto(db, nuevo)
 
     @staticmethod
-    def construir_listados_batch(db: Session, regs: List[Registro]) -> List[Dict[str, Any]]:
+    def construir_listados_batch(
+        db: Session,
+        regs: List[Registro],
+        *,
+        incluir_imagen: bool = True,
+    ) -> List[Dict[str, Any]]:
         """Construye DTOs de listado en lote evitando consultas N+1 (4 consultas fijas totales)."""
         if not regs:
             return []
@@ -325,7 +330,7 @@ class RegistroService:
                         for item in (nota.items or [])
                     ]
 
-            out.append({
+            item: Dict[str, Any] = {
                 "pagos": pagos_por_reg.get(reg.id_registro, []),
                 "id_registro": reg.id_registro,
                 "id_vehiculo": reg.id_vehiculo,
@@ -340,7 +345,6 @@ class RegistroService:
                 "marca_vehiculo": vehiculo.marca if vehiculo else "",
                 "modelo_vehiculo": vehiculo.modelo if vehiculo else "",
                 "placa": vehiculo.placa if vehiculo else "",
-                "ruta_imagen_vehiculo": vehiculo.ruta_imagen_vehiculo if vehiculo else None,
                 "fecha": reg.fecha.isoformat() if reg.fecha else date.today().isoformat(),
                 "fecha_entrega_estimada": (
                     reg.fecha_entrega_estimada.isoformat() if reg.fecha_entrega_estimada else None
@@ -368,7 +372,10 @@ class RegistroService:
                 "revision_estado": reg.revision_estado,
                 "estado_legacy": reg.estado_legacy,
                 "flujo_integrado": reg.flujo_integrado,
-            })
+            }
+            if incluir_imagen:
+                item["ruta_imagen_vehiculo"] = vehiculo.ruta_imagen_vehiculo if vehiculo else None
+            out.append(item)
         return out
 
     @staticmethod
@@ -380,6 +387,7 @@ class RegistroService:
         fecha_fin: Optional[str] = None,
         offset: int = 0,
         limit: Optional[int] = None,
+        incluir_imagen: bool = True,
     ) -> List[Dict[str, Any]]:
         query = scoped_query(db, Registro)
         if estado is not None:
@@ -394,7 +402,7 @@ class RegistroService:
         if limit is not None and limit > 0:
             query = query.limit(limit)
         regs = query.all()
-        return RegistroService.construir_listados_batch(db, regs)
+        return RegistroService.construir_listados_batch(db, regs, incluir_imagen=incluir_imagen)
 
     @staticmethod
     def contar_todos(
@@ -715,6 +723,7 @@ class RegistroService:
 
     @staticmethod
     def eliminar(db: Session, id_registro: int) -> None:
+        from app.modules.finanzas.models import MovimientoCaja
         from app.modules.inventario.models import MovimientoKardex
         from app.modules.inventario.movimientos import liberar_reservas_orden
         from app.modules.sistema.auditoria import registrar_auditoria
@@ -722,10 +731,26 @@ class RegistroService:
         reg = scoped_query(db, Registro).filter(Registro.id_registro == id_registro).first()
         if not reg:
             raise EntityNotFoundError("Registro", id_registro)
-        if float(reg.monto_pagado or 0) > 0:
-            raise BusinessValidationError("No se puede eliminar una orden con pagos registrados")
-        if reg.estado == EstadoOrden.ENTREGADA:
-            raise BusinessValidationError("No se puede eliminar una orden ya entregada")
+        if reg.estado not in (EstadoOrden.PENDIENTE, EstadoOrden.EN_PROCESO):
+            raise BusinessValidationError(
+                "Solo se pueden eliminar órdenes de trabajo en estado Pendiente o En proceso"
+            )
+        tiene_pago = (
+            db.query(PagoOrden.id_pago)
+            .filter(PagoOrden.id_registro == id_registro)
+            .first()
+            is not None
+        )
+        tiene_caja = (
+            db.query(MovimientoCaja.id_movimiento)
+            .filter(MovimientoCaja.id_registro == id_registro)
+            .first()
+            is not None
+        )
+        if float(reg.monto_pagado or 0) > 0 or tiene_pago or tiene_caja:
+            raise BusinessValidationError(
+                "No se puede eliminar una orden con pagos o movimientos de caja registrados"
+            )
         tiene_kardex = (
             db.query(MovimientoKardex.id_movimiento)
             .filter(MovimientoKardex.id_registro == id_registro)
@@ -737,13 +762,32 @@ class RegistroService:
             )
         actor = db.info.get("actor")
         actor_id = actor.id_usuario if actor else None
-        # P0-05: Liberar reservas activas antes de eliminar la orden para no congelar stock_reservado
+        # Liberar reservas activas antes de eliminar la orden para no congelar stock_reservado
         liberar_reservas_orden(
             db,
             reg.id_registro,
             motivo=f"Eliminación de orden #{reg.id_registro}",
             actor_id=actor_id,
         )
+        # Eliminar diagnósticos y recepciones vinculados a la orden para no dejar registros huérfanos
+        for diag in db.query(DiagnosticoVehiculo).filter(DiagnosticoVehiculo.id_registro == id_registro).all():
+            db.delete(diag)
+        for rec in db.query(RecepcionVehiculo).filter(RecepcionVehiculo.id_registro == id_registro).all():
+            db.delete(rec)
+        # Si existe una factura borrador exclusiva de esta orden sin pagos, desvincularla y limpiarla
+        id_fac = reg.id_factura
+        if id_fac is not None:
+            otra_orden = (
+                db.query(Registro.id_registro)
+                .filter(Registro.id_factura == id_fac, Registro.id_registro != id_registro)
+                .first()
+            )
+            if otra_orden is None:
+                reg.id_factura = None
+                db.flush()
+                fac = db.query(Factura).filter(Factura.id_factura == id_fac).first()
+                if fac is not None:
+                    db.delete(fac)
         registrar_auditoria(
             db,
             actor_id,
@@ -1363,6 +1407,7 @@ class PresupuestoService:
         subtotal_mo = 0.0
         subtotal_rep = 0.0
 
+        aprobar_directo = bool(getattr(payload, "aprobar_inmediatamente", False))
         presupuesto = Presupuesto(
             numero_presupuesto=numero,
             id_registro=payload.id_registro,
@@ -1370,7 +1415,8 @@ class PresupuestoService:
             id_diagnostico=payload.id_diagnostico,
             id_usuario=payload.id_usuario,
             fecha_emision=datetime.now(),
-            estado="BORRADOR",
+            fecha_respuesta=datetime.now() if aprobar_directo else None,
+            estado="APROBADO_TOTAL" if aprobar_directo else "BORRADOR",
             descuento=descuento,
             costo_diagnostico=costo_diag,
             observaciones=payload.observaciones,
@@ -1399,7 +1445,7 @@ class PresupuestoService:
                 cantidad=cant,
                 precio_unitario=pu,
                 subtotal=subt,
-                estado_aprobacion="PENDIENTE",
+                estado_aprobacion="APROBADO" if aprobar_directo else "PENDIENTE",
                 es_adicional=bool(item.es_adicional),
             )
             items_db.append(nuevo_item)
@@ -1408,11 +1454,205 @@ class PresupuestoService:
         presupuesto.subtotal_mano_obra = round(subtotal_mo, 2)
         presupuesto.subtotal_repuestos = round(subtotal_rep, 2)
         presupuesto.total_presupuestado = max(0.0, round(subtotal_mo + subtotal_rep - descuento, 2))
-        presupuesto.total_aprobado = 0.0
+        presupuesto.total_aprobado = presupuesto.total_presupuestado if aprobar_directo else 0.0
+
+        if aprobar_directo and reg:
+            reg.costo_total = presupuesto.total_aprobado
+            if reg.estado == EstadoOrden.PENDIENTE or (reg.flujo_integrado and reg.estado == EstadoOrden.FINALIZADA):
+                aplicar_estado(reg, EstadoOrden.EN_PROCESO)
 
         db.commit()
         db.refresh(presupuesto)
         return presupuesto.to_dict()
+
+    @staticmethod
+    def actualizar(db: Session, id_presupuesto: int, payload: Any) -> Dict[str, Any]:
+        """Actualiza ítems, repuestos, precios, descuento y observaciones de un presupuesto abierto sin pagos."""
+        p = scoped_query(db, Presupuesto).filter(Presupuesto.id_presupuesto == id_presupuesto).first()
+        if not p:
+            raise EntityNotFoundError("Presupuesto", id_presupuesto)
+
+        reg = scoped_query(db, Registro).filter_by(id_registro=p.id_registro).with_for_update(of=Registro).first()
+        if not reg:
+            raise EntityNotFoundError("Registro / Orden de trabajo", p.id_registro)
+        if reg.estado == EstadoOrden.ENTREGADA:
+            raise BusinessValidationError("La orden ya fue entregada; no se puede editar el presupuesto")
+        if float(reg.monto_pagado or 0.0) > 0:
+            raise BusinessValidationError("La orden tiene pagos registrados; no se puede editar el presupuesto")
+        if p.estado == "RECHAZADO":
+            raise BusinessValidationError("Este presupuesto fue rechazado; crea uno nuevo para volver a cotizar")
+
+        aprobar_directo = bool(getattr(payload, "aprobar_inmediatamente", False))
+        ya_aprobado = p.estado in ("APROBADO_TOTAL", "APROBADO_PARCIAL")
+        queda_aprobado = ya_aprobado or aprobar_directo
+        total_anterior = float(p.total_aprobado if ya_aprobado else p.total_presupuestado or 0.0)
+
+        if payload.descuento is not None:
+            p.descuento = float(payload.descuento)
+        if payload.costo_diagnostico is not None:
+            p.costo_diagnostico = float(payload.costo_diagnostico)
+        if payload.observaciones is not None:
+            p.observaciones = payload.observaciones
+
+        if payload.items is not None:
+            if reg.flujo_integrado and not payload.items:
+                raise BusinessValidationError("Agregue al menos un trabajo o repuesto al presupuesto")
+            for item in payload.items:
+                if not (item.descripcion or "").strip():
+                    raise BusinessValidationError("Cada concepto del presupuesto debe tener una descripción")
+                if item.id_producto and item.cantidad != int(item.cantidad):
+                    raise BusinessValidationError("Los repuestos de inventario requieren unidades enteras")
+
+            # Validar que no se reduzcan por debajo de lo ya retirado/consumido en bodega
+            from app.modules.inventario.movimientos import consumo_neto, liberar_reservas_orden
+            from app.modules.inventario.models import Producto, ReservaRepuesto
+
+            danos_aprobados_prod: Dict[int, int] = {}
+            for da in (
+                scoped_query(db, DanoAdicional)
+                .filter_by(id_registro=reg.id_registro, estado="APROBADO")
+                .all()
+            ):
+                if da.id_producto:
+                    danos_aprobados_prod[da.id_producto] = danos_aprobados_prod.get(da.id_producto, 0) + 1
+
+            nuevos_por_prod: Dict[int, int] = {}
+            for item in payload.items:
+                if item.id_producto:
+                    nuevos_por_prod[item.id_producto] = nuevos_por_prod.get(item.id_producto, 0) + int(item.cantidad)
+
+            previos_por_prod = {it.id_producto for it in (p.items or []) if it.id_producto}
+            for pid in sorted(previos_por_prod | set(nuevos_por_prod.keys())):
+                consumido = consumo_neto(db, reg.id_registro, pid)
+                cupo_nuevo = nuevos_por_prod.get(pid, 0) + danos_aprobados_prod.get(pid, 0)
+                if consumido > cupo_nuevo:
+                    prod = db.query(Producto).filter(Producto.id_producto == pid).first()
+                    nombre_prod = prod.nombre if prod else f"Producto #{pid}"
+                    raise BusinessValidationError(
+                        f"Ya se retiraron {consumido} unidad(es) de '{nombre_prod}' en esta orden. "
+                        f"Devuelve el repuesto en bodega antes de reducirlo a {cupo_nuevo}."
+                    )
+
+            # Si había reservas activas (aún no retiradas) cuyo total excede la nueva cantidad, liberar el excedente
+            reservas_activas = (
+                scoped_query(db, ReservaRepuesto)
+                .filter(
+                    ReservaRepuesto.id_registro == reg.id_registro,
+                    ReservaRepuesto.estado == "RESERVADO",
+                )
+                .order_by(ReservaRepuesto.id_reserva.desc())
+                .all()
+            )
+            reservado_por_prod: Dict[int, List[ReservaRepuesto]] = {}
+            for res in reservas_activas:
+                reservado_por_prod.setdefault(res.id_producto, []).append(res)
+
+            for pid, res_list in reservado_por_prod.items():
+                cupo_nuevo = nuevos_por_prod.get(pid, 0) + danos_aprobados_prod.get(pid, 0)
+                consumido = consumo_neto(db, reg.id_registro, pid)
+                max_reservable = max(0, cupo_nuevo - consumido)
+                total_reservado = sum(int(r.cantidad or 0) for r in res_list)
+                exceso = total_reservado - max_reservable
+                if exceso > 0:
+                    prod = db.query(Producto).filter(Producto.id_producto == pid).first()
+                    for res in res_list:
+                        if exceso <= 0:
+                            break
+                        cant_res = int(res.cantidad or 0)
+                        if cant_res <= exceso:
+                            res.estado = "LIBERADO"
+                            if prod:
+                                prod.stock_reservado = max(0, int(prod.stock_reservado or 0) - cant_res)
+                            exceso -= cant_res
+                        else:
+                            res.cantidad = cant_res - exceso
+                            if prod:
+                                prod.stock_reservado = max(0, int(prod.stock_reservado or 0) - exceso)
+                            exceso = 0
+
+            # Reemplazar ítems del presupuesto
+            p.items.clear()
+            db.flush()
+
+            subtotal_mo = 0.0
+            subtotal_rep = 0.0
+            estado_item = "APROBADO" if queda_aprobado else "PENDIENTE"
+            for item in payload.items:
+                cant = float(item.cantidad or 1.0)
+                pu = float(item.precio_unitario or 0.0)
+                subt = round(cant * pu, 2)
+                tipo_item = str(item.tipo_item or "REPUESTO").upper()
+                if tipo_item == "MANO_OBRA":
+                    subtotal_mo += subt
+                else:
+                    subtotal_rep += subt
+                p.items.append(
+                    ItemPresupuesto(
+                        id_presupuesto=p.id_presupuesto,
+                        tipo_item=tipo_item,
+                        id_producto=item.id_producto,
+                        descripcion=item.descripcion.strip(),
+                        cantidad=cant,
+                        precio_unitario=pu,
+                        subtotal=subt,
+                        estado_aprobacion=estado_item,
+                        es_adicional=bool(item.es_adicional),
+                    )
+                )
+
+            p.subtotal_mano_obra = round(subtotal_mo, 2)
+            p.subtotal_repuestos = round(subtotal_rep, 2)
+
+        p.total_presupuestado = max(
+            0.0,
+            round(float(p.subtotal_mano_obra or 0.0) + float(p.subtotal_repuestos or 0.0) - float(p.descuento or 0.0), 2),
+        )
+
+        if queda_aprobado:
+            p.estado = "APROBADO_TOTAL"
+            if not p.fecha_respuesta:
+                p.fecha_respuesta = datetime.now()
+            for item in p.items:
+                item.estado_aprobacion = "APROBADO"
+            p.total_aprobado = p.total_presupuestado
+            reg.costo_total = p.total_aprobado
+            if reg.estado == EstadoOrden.PENDIENTE:
+                aplicar_estado(reg, EstadoOrden.EN_PROCESO)
+            elif reg.estado == EstadoOrden.FINALIZADA:
+                from app.modules.taller.flujo import registrar_cambio_relevante_trabajo
+                actor = db.info.get("actor")
+                registrar_cambio_relevante_trabajo(
+                    db,
+                    reg,
+                    actor.id_usuario if actor else None,
+                    f"Presupuesto #{p.numero_presupuesto} modificado",
+                )
+        else:
+            p.total_aprobado = 0.0
+
+        # Eliminar nota de venta pendiente (sin pagos) para que el cobro se recalcule con el nuevo presupuesto
+        notas_pendientes = (
+            scoped_query(db, NotaDeVenta)
+            .filter(NotaDeVenta.id_registro == reg.id_registro, NotaDeVenta.estado_pago == "PENDIENTE")
+            .all()
+        )
+        for nota_p in notas_pendientes:
+            db.delete(nota_p)
+
+        from app.modules.sistema.auditoria import registrar_auditoria
+        actor = db.info.get("actor")
+        registrar_auditoria(
+            db,
+            actor.id_usuario if actor else None,
+            "PRESUPUESTO_ACTUALIZADO",
+            "Presupuesto",
+            p.id_presupuesto,
+            f"Orden #{reg.id_registro}: presupuesto {p.numero_presupuesto} actualizado (${total_anterior:.2f} -> ${p.total_presupuestado:.2f})",
+        )
+
+        db.commit()
+        db.refresh(p)
+        return p.to_dict()
 
     @staticmethod
     def obtener_por_id(db: Session, id_presupuesto: int) -> Dict[str, Any]:
@@ -1572,7 +1812,9 @@ class ReparacionService:
             raise EntityNotFoundError("Registro de taller", payload.id_registro)
 
         from app.modules.taller.flujo import validar_etapa
-        validar_etapa(db, reg, "reparacion")
+        # Permite anotar avances de trabajo desde que exista recepción completa y diagnóstico,
+        # sin obligar a cerrar el presupuesto definitivo antes de trabajar.
+        validar_etapa(db, reg, "presupuesto")
         # Si no se pasó mecánico, hereda el encargado de la orden
         id_mec = payload.id_mecanico or reg.id_encargado
         desc_limpia = (payload.descripcion_trabajo or "").strip()
@@ -1681,7 +1923,9 @@ class ReparacionService:
             raise EntityNotFoundError("Registro de taller", payload.id_registro)
 
         from app.modules.taller.flujo import validar_etapa
-        validar_etapa(db, reg, "reparacion")
+        # Permite anotar avances de trabajo desde que exista recepción completa y diagnóstico,
+        # sin obligar a cerrar el presupuesto definitivo antes de trabajar.
+        validar_etapa(db, reg, "presupuesto")
         id_mec = payload.id_mecanico or reg.id_encargado
 
         dano = DanoAdicional(

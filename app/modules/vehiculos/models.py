@@ -22,9 +22,20 @@ class Vehiculo(Base):
     id_usuario = Column("id_usuario", Integer, ForeignKey("usuarios.id_usuario", ondelete="CASCADE"), nullable=False, index=True)
     ruta_imagen_vehiculo = Column("ruta_imagen_vehiculo", Text, nullable=True)
 
-    usuario = relationship("Usuario", lazy="joined")
+    usuario = relationship("Usuario", lazy="selectin")
 
-    def to_dict(self) -> dict:
+    def to_dict(self, include_image: bool = True) -> dict:
+        if not include_image:
+            img_principal = None
+            img_alias = None
+        else:
+            img_principal = self.ruta_imagen_vehiculo
+            # Evita cuadruplicar cadenas Base64 extensas en los alias heredados
+            if isinstance(img_principal, str) and (img_principal.startswith("data:") or len(img_principal) > 500):
+                img_alias = None
+            else:
+                img_alias = img_principal
+
         data = {
             "id_vehiculo": self.id_vehiculo,
             "id_carro": self.id_vehiculo,
@@ -48,10 +59,10 @@ class Vehiculo(Base):
             "vin": self.vin,
             "id_usuario": self.id_usuario,
             "idUsuario": self.id_usuario,
-            "ruta_imagen_vehiculo": self.ruta_imagen_vehiculo,
-            "ruta_imagen_carros": self.ruta_imagen_vehiculo,
-            "rutaImagenCarros": self.ruta_imagen_vehiculo,
-            "rutaImagenVehiculo": self.ruta_imagen_vehiculo,
+            "ruta_imagen_vehiculo": img_principal,
+            "ruta_imagen_carros": img_alias,
+            "rutaImagenCarros": img_alias,
+            "rutaImagenVehiculo": img_alias,
         }
         if self.usuario:
             data["usuario"] = {

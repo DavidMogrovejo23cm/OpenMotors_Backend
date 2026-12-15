@@ -1,4 +1,5 @@
 import logging
+import os
 from typing import Generator
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import declarative_base, sessionmaker, Session
@@ -17,11 +18,11 @@ if is_sqlite:
         # En SQLite en archivo, NullPool evita agotamiento del QueuePool (5+10) ante peticiones concurrentes del Dashboard.
         engine_kwargs["poolclass"] = NullPool
 else:
-    # Configuración de pool optimizada para Supabase / Render Free Tier (máx 5 conexiones)
+    # Pool dimensionado para PostgreSQL local en Docker (configurable por variables de entorno)
     engine_kwargs.update(
         {
-            "pool_size": 5,
-            "max_overflow": 2,
+            "pool_size": int(os.getenv("DB_POOL_SIZE", "15")),
+            "max_overflow": int(os.getenv("DB_MAX_OVERFLOW", "15")),
             "pool_timeout": 30,
             "pool_recycle": 1800,
             "pool_pre_ping": True,
