@@ -3,7 +3,7 @@ from typing import List, Optional, Any
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
-from app.core.exceptions import EntityNotFoundError, BusinessValidationError, ConflictError
+from app.core.exceptions import EntityNotFoundError, BusinessValidationError, ConflictError, PermissionDeniedError
 from app.modules.vehiculos.models import Vehiculo
 from app.modules.mantenimiento.service import AlertaMantenimientoService
 from app.shared.storage_service import storage_service
@@ -50,16 +50,24 @@ class VehiculoService:
             raise BusinessValidationError("La placa es obligatoria")
         if not (payload.marca or "").strip() or not (payload.modelo or "").strip():
             raise BusinessValidationError("La marca y el modelo son obligatorios")
+        actor = db.info.get("actor")
+        id_propietario = payload.id_usuario
+        # Defensa en profundidad: un cliente solo puede registrar vehículos en su propia cuenta
+        if actor and not actor.roles.intersection({"ADMIN", "MECANICO"}):
+            if id_propietario is not None and int(id_propietario) != actor.id_usuario:
+                raise PermissionDeniedError("Solo puede registrar vehículos a su propia cuenta")
+            id_propietario = actor.id_usuario
+
         from app.modules.usuarios.models import Usuario
-        propietario = scoped_query(db, Usuario).filter_by(id_usuario=payload.id_usuario).first()
+        propietario = scoped_query(db, Usuario).filter_by(id_usuario=id_propietario).first()
         if not propietario:
-            raise EntityNotFoundError("Propietario", payload.id_usuario)
+            raise EntityNotFoundError("Propietario", id_propietario)
         if propietario.activo is False:
             raise BusinessValidationError("No se puede asociar un vehículo a una cuenta desactivada")
         if payload.kilometraje is not None and payload.kilometraje < 0:
             raise BusinessValidationError("El kilometraje no puede ser negativo")
 
-        if scoped_query(db, Vehiculo).filter(func.upper(Vehiculo.placa) == placa_norm).first():
+        if db.query(Vehiculo.id_vehiculo).filter(func.upper(Vehiculo.placa) == placa_norm).first():
             raise ConflictError(f"La placa {placa_norm} ya está registrada")
 
         nueva = Vehiculo(
@@ -73,7 +81,7 @@ class VehiculoService:
             cilindraje=payload.cilindraje if payload.cilindraje is not None else 1600,
             color=(payload.color or "").strip() or None if getattr(payload, "color", None) else None,
             vin=(payload.vin or "").strip().upper() or None if getattr(payload, "vin", None) else None,
-            id_usuario=payload.id_usuario,
+            id_usuario=id_propietario,
             ruta_imagen_vehiculo=payload.ruta_imagen_vehiculo,
         )
         db.add(nueva)

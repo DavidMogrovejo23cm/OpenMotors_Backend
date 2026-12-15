@@ -61,6 +61,7 @@ async def authorize_request(request: Request, db: Session = Depends(get_db)):
     allowed |= name == "listar_facturas" and customer
     allowed |= name == "subir_imagen_vehiculo" and (customer or permission("recepcion"))
     allowed |= name == "actualizar_usuario"
+    allowed |= name == "crear_vehiculo" and customer
     allowed |= name == "actualizar_vehiculo" and (customer or permission("recepcion"))
     if name == "registrar_entrada_kardex" and body.get("id_registro", body.get("idRegistro")) is not None:
         raise HTTPException(403, "Solo el administrador puede registrar devoluciones de órdenes")
@@ -147,7 +148,10 @@ async def authorize_request(request: Request, db: Session = Depends(get_db)):
             raise HTTPException(403, "Recepción no puede utilizar cuentas del personal")
     if name in {"crear_vehiculo", "actualizar_vehiculo", "crear_cuenta_rapida"}:
         owner = value("id_usuario")
-        if owner is not None:
+        if customer and name == "crear_vehiculo":
+            if owner is not None and int(owner) != actor.id_usuario:
+                raise HTTPException(403, "Solo puede registrar vehículos a su propia cuenta")
+        elif owner is not None:
             from app.modules.roles.models import UsuarioRol, Rol
             staff = db.query(UsuarioRol).join(Rol).filter(UsuarioRol.id_usuario == owner, UsuarioRol.estado == 1, Rol.nombre.in_(["ADMIN", "MECANICO"])).first()
             if staff:
