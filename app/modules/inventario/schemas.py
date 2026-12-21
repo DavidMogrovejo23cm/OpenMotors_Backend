@@ -50,6 +50,20 @@ class ProductoCreate(BaseModel):
     ruta_imagenproductos: Optional[str] = Field(
         default=None, max_length=500, validation_alias=AliasChoices("ruta_imagenproductos", "rutaImagenProductos")
     )
+    numero_factura_proveedor: Optional[str] = Field(
+        default=None,
+        max_length=100,
+        validation_alias=AliasChoices("numero_factura_proveedor", "numeroFacturaProveedor", "factura"),
+    )
+    comprobante_url: Optional[str] = Field(
+        default=None,
+        max_length=500,
+        validation_alias=AliasChoices("comprobante_url", "comprobanteUrl", "fotoFactura"),
+    )
+    exigir_factura: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("exigir_factura", "exigirFactura"),
+    )
 
     @field_validator("codigo_barras")
     @classmethod
@@ -263,6 +277,7 @@ class EscaneoEntradaRequest(BaseModel):
     precio_venta: Optional[FloatSinBool] = Field(default=None, ge=0.0, allow_inf_nan=False, validation_alias=AliasChoices("precio_venta", "precioVenta", "pvp"))
     numero_factura_proveedor: Optional[str] = Field(default=None, validation_alias=AliasChoices("numero_factura_proveedor", "numeroFacturaProveedor", "factura"))
     comprobante_url: Optional[str] = Field(default=None, validation_alias=AliasChoices("comprobante_url", "comprobanteUrl", "fotoFactura"))
+    exigir_factura: bool = Field(default=False, validation_alias=AliasChoices("exigir_factura", "exigirFactura"))
     proveedor: Optional[str] = None
     origen: Optional[str] = "COMPRA_PROVEEDOR"
     id_usuario: Optional[IntSinBool] = Field(default=None, validation_alias=AliasChoices("id_usuario", "idUsuario"))

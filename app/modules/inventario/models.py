@@ -126,6 +126,7 @@ class MovimientoKardex(Base):
     codigo_escaneado = Column("codigo_escaneado", String(100), nullable=True)
     id_registro = Column("id_registro", Integer, ForeignKey("registros.id_registro", ondelete="SET NULL"), nullable=True, index=True)
     id_usuario = Column("id_usuario", Integer, ForeignKey("usuarios.id_usuario", ondelete="SET NULL"), nullable=True, index=True)
+    proveedor = Column("proveedor", String(150), nullable=True)
     numero_factura_proveedor = Column("numero_factura_proveedor", String(100), nullable=True)
     comprobante_url = Column("comprobante_url", String(500), nullable=True)
     motivo = Column("motivo", String(500), nullable=True)
@@ -152,6 +153,7 @@ class MovimientoKardex(Base):
             "id_registro": self.id_registro,
             "id_usuario": self.id_usuario,
             "nombre_usuario": self.usuario.nombre_completo if self.usuario else None,
+            "proveedor": self.proveedor,
             "numero_factura_proveedor": self.numero_factura_proveedor,
             "comprobante_url": self.comprobante_url,
             "motivo": self.motivo,

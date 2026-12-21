@@ -4,7 +4,7 @@ from typing import List, Dict, Any, Optional
 import csv
 import io
 from sqlalchemy.orm import Session
-from sqlalchemy import func, or_
+from sqlalchemy import func, or_, and_
 
 from app.core.access_scope import scoped_query
 from app.core.exceptions import EntityNotFoundError, BusinessValidationError, ConflictError
@@ -27,6 +27,25 @@ LEGACY_GENERIC_CODES = {"prov-001", "dist-001", ""}
 
 def _money_round(value: float | Decimal) -> float:
     return float(Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN))
+
+
+def validar_factura_proveedor_obligatoria(
+    numero_factura: Optional[str],
+    comprobante_url: Optional[str],
+) -> tuple[str, str]:
+    num_limpio = (numero_factura or "").strip()
+    comp_limpio = (comprobante_url or "").strip()
+    if not num_limpio or len(num_limpio) < 2 or not comp_limpio:
+        raise BusinessValidationError(
+            "El número de factura del proveedor y la foto o PDF del comprobante son obligatorios para ingresar mercadería."
+        )
+    if len(num_limpio) > 100:
+        raise BusinessValidationError("El número de factura del proveedor no puede superar 100 caracteres.")
+    if not comp_limpio.startswith(("/api/archivos/", "/static/uploads/", "http://", "https://")):
+        raise BusinessValidationError(
+            "El comprobante de la factura debe ser una ruta de archivo o URL válida (/api/archivos/, /static/uploads/, http:// o https://)."
+        )
+    return num_limpio, comp_limpio
 
 
 def _validar_codigos_unicos(
@@ -167,7 +186,7 @@ class ProductoService:
             codigo_personal=codigo_pers,
             nombre=nombre,
             marca=(getattr(payload, "marca", "Genérico") or "Genérico").strip(),
-            proveedor=getattr(payload, "proveedor", None),
+            proveedor=(getattr(payload, "proveedor", None) or "").strip() or None,
             descripcion=(payload.descripcion or "").strip(),
             unidad_medida=unidad,
             activo=bool(getattr(payload, "activo", True)),
@@ -188,7 +207,28 @@ class ProductoService:
         actor_id = actor.id_usuario if actor else None
         if payload.stock:
             from app.modules.inventario.movimientos import mover
-            mover(db, nuevo, int(payload.stock), "SALDO_INICIAL", actor_id, motivo="Existencias iniciales del producto")
+            num_factura_raw = getattr(payload, "numero_factura_proveedor", None)
+            comp_url_raw = getattr(payload, "comprobante_url", None)
+            exigir_factura = bool(getattr(payload, "exigir_factura", False))
+            tiene_datos_factura = bool(
+                (num_factura_raw and str(num_factura_raw).strip())
+                or (comp_url_raw and str(comp_url_raw).strip())
+            )
+            if exigir_factura or tiene_datos_factura:
+                num_val, comp_val = validar_factura_proveedor_obligatoria(num_factura_raw, comp_url_raw)
+                mover(
+                    db,
+                    nuevo,
+                    int(payload.stock),
+                    "COMPRA_PROVEEDOR",
+                    actor_id,
+                    motivo=f"Ingreso inicial con factura {num_val}",
+                    numero_factura_proveedor=num_val,
+                    comprobante_url=comp_val,
+                    proveedor=nuevo.proveedor,
+                )
+            else:
+                mover(db, nuevo, int(payload.stock), "SALDO_INICIAL", actor_id, motivo="Existencias iniciales del producto")
         registrar_auditoria(
             db,
             actor_id,
@@ -774,6 +814,7 @@ class KardexService:
         codigo: Optional[str] = None,
         fecha_inicio: Optional[str] = None,
         fecha_fin: Optional[str] = None,
+        solo_con_factura: bool = False,
     ):
         fi = ff = None
         if fecha_inicio:
@@ -800,6 +841,20 @@ class KardexService:
             query = query.filter(MovimientoKardex.id_usuario == id_usuario)
         if origen:
             query = query.filter(func.upper(MovimientoKardex.origen) == origen.strip().upper())
+        if solo_con_factura:
+            query = query.filter(
+                func.upper(MovimientoKardex.tipo_movimiento) == "ENTRADA",
+                or_(
+                    and_(
+                        MovimientoKardex.numero_factura_proveedor.is_not(None),
+                        func.trim(MovimientoKardex.numero_factura_proveedor) != "",
+                    ),
+                    and_(
+                        MovimientoKardex.comprobante_url.is_not(None),
+                        func.trim(MovimientoKardex.comprobante_url) != "",
+                    ),
+                ),
+            )
         if codigo and codigo.strip():
             tokens = [t.strip().lower() for t in codigo.strip().split() if t.strip()]
             query = query.outerjoin(Producto, MovimientoKardex.id_producto == Producto.id_producto)
@@ -812,18 +867,22 @@ class KardexService:
                     func.lower(func.coalesce(Producto.codigo_distribuidor, "")).contains(tok),
                     func.lower(func.coalesce(MovimientoKardex.codigo_escaneado, "")).contains(tok),
                     func.lower(func.coalesce(MovimientoKardex.motivo, "")).contains(tok),
+                    func.lower(func.coalesce(MovimientoKardex.numero_factura_proveedor, "")).contains(tok),
+                    func.lower(func.coalesce(MovimientoKardex.proveedor, "")).contains(tok),
                 ]
                 if tok_compact and tok_compact != tok:
                     conds.extend([
                         func.replace(func.lower(func.coalesce(Producto.codigo_personal, "")), "-", "").contains(tok_compact),
                         func.replace(func.lower(func.coalesce(Producto.codigo_barras, "")), "-", "").contains(tok_compact),
                         func.replace(func.lower(func.coalesce(MovimientoKardex.codigo_escaneado, "")), "-", "").contains(tok_compact),
+                        func.replace(func.lower(func.coalesce(MovimientoKardex.numero_factura_proveedor, "")), "-", "").contains(tok_compact),
                     ])
                 elif tok_compact:
                     conds.extend([
                         func.replace(func.lower(func.coalesce(Producto.codigo_personal, "")), "-", "").contains(tok_compact),
                         func.replace(func.lower(func.coalesce(Producto.codigo_barras, "")), "-", "").contains(tok_compact),
                         func.replace(func.lower(func.coalesce(MovimientoKardex.codigo_escaneado, "")), "-", "").contains(tok_compact),
+                        func.replace(func.lower(func.coalesce(MovimientoKardex.numero_factura_proveedor, "")), "-", "").contains(tok_compact),
                     ])
                 query = query.filter(or_(*conds))
         if fi:
@@ -843,6 +902,7 @@ class KardexService:
         codigo: Optional[str] = None,
         fecha_inicio: Optional[str] = None,
         fecha_fin: Optional[str] = None,
+        solo_con_factura: bool = False,
         offset: int = 0,
         limit: int = 50,
     ) -> tuple[List[Dict[str, Any]], int]:
@@ -856,6 +916,7 @@ class KardexService:
             codigo=codigo,
             fecha_inicio=fecha_inicio,
             fecha_fin=fecha_fin,
+            solo_con_factura=solo_con_factura,
         )
         total = query.count()
         movs = (
@@ -867,16 +928,22 @@ class KardexService:
         return [m.to_dict() for m in movs], total
 
     @staticmethod
-    def exportar_movimientos_csv(db: Session, **filtros) -> str:
+    def exportar_movimientos_csv(db: Session, solo_con_factura: bool = False, **filtros) -> str:
         from app.core.validaciones_ec import sanitizar_celda_csv
 
-        items, _ = KardexService.listar_movimientos(db, limit=10000, offset=0, **filtros)
+        items, _ = KardexService.listar_movimientos(
+            db,
+            limit=10000,
+            offset=0,
+            solo_con_factura=solo_con_factura,
+            **filtros,
+        )
         buf = io.StringIO()
         writer = csv.writer(buf)
         writer.writerow([
             "ID", "Fecha", "Tipo", "Origen", "Producto", "SKU", "Codigo_Barras",
             "Cantidad", "Stock_Anterior", "Stock_Nuevo", "Orden", "Usuario",
-            "Factura_Proveedor", "Motivo",
+            "Proveedor", "Factura_Proveedor", "Motivo",
         ])
         for m in items:
             writer.writerow([
@@ -892,6 +959,7 @@ class KardexService:
                 m["stock_nuevo"],
                 m["id_registro"] or "",
                 sanitizar_celda_csv(m["nombre_usuario"] or ""),
+                sanitizar_celda_csv(m.get("proveedor") or ""),
                 sanitizar_celda_csv(m["numero_factura_proveedor"] or ""),
                 sanitizar_celda_csv(m["motivo"] or ""),
             ])

@@ -324,15 +324,36 @@ def registrar_escaneo(db, payload, entrada=True):
             raise BusinessValidationError(
                 f"La devolución supera el consumo registrado para esta orden (máximo a devolver: {consumido} unidad(es))"
             )
+    origen_final = (payload.origen or ("COMPRA_PROVEEDOR" if entrada else "TALLER_ORDEN")).strip().upper()
+    mov_extras = {}
     if entrada:
+        from app.modules.inventario.service import validar_factura_proveedor_obligatoria
+
+        if origen_final != "DEVOLUCION_TALLER" and getattr(payload, "exigir_factura", False):
+            num_factura_limpio, comp_url_limpio = validar_factura_proveedor_obligatoria(
+                payload.numero_factura_proveedor,
+                payload.comprobante_url,
+            )
+        else:
+            num_factura_limpio = (payload.numero_factura_proveedor or "").strip() or None
+            comp_url_limpio = (payload.comprobante_url or "").strip() or None
+
+        prov_limpio = (payload.proveedor or "").strip()
         if payload.costo_unitario is not None:
             prod.costo = payload.costo_unitario
         if payload.precio_venta is not None:
             prod.pvp = payload.precio_venta
-        if payload.proveedor:
-            prod.proveedor = payload.proveedor
+        if prov_limpio:
+            prod.proveedor = prov_limpio
         db.flush()
-    origen_final = (payload.origen or ("COMPRA_PROVEEDOR" if entrada else "TALLER_ORDEN")).strip().upper()
+
+        mov_extras = {
+            "numero_factura_proveedor": num_factura_limpio,
+            "comprobante_url": comp_url_limpio,
+        }
+        if origen_final != "DEVOLUCION_TALLER":
+            mov_extras["proveedor"] = prov_limpio or prod.proveedor
+
     mov = mover(
         db,
         prod,
@@ -341,14 +362,7 @@ def registrar_escaneo(db, payload, entrada=True):
         payload.id_usuario,
         getattr(payload, "id_registro", None),
         motivo,
-        **(
-            {
-                "numero_factura_proveedor": payload.numero_factura_proveedor,
-                "comprobante_url": payload.comprobante_url,
-            }
-            if entrada
-            else {}
-        ),
+        **mov_extras,
     )
 
     if entrada and reg and origen_final == "DEVOLUCION_TALLER":

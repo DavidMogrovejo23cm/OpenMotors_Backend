@@ -133,6 +133,9 @@ def migrate_workshop_schema(engine: Engine) -> None:
                 "observaciones": "VARCHAR(400)",
                 "id_registro": "INTEGER",
             },
+            "movimientos_kardex": {
+                "proveedor": "VARCHAR(150)",
+            },
         }
         for table, fields in additions.items():
             if table not in tables: continue

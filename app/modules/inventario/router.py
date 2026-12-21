@@ -227,6 +227,7 @@ def listar_movimientos_kardex(
     codigo: Optional[str] = Query(default=None, description="Filtrar por código de barras o SKU"),
     fecha_inicio: Optional[str] = Query(default=None, description="AAAA-MM-DD"),
     fecha_fin: Optional[str] = Query(default=None, description="AAAA-MM-DD"),
+    solo_con_factura: bool = Query(default=False, description="Filtrar solo ingresos con factura de proveedor"),
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=50, ge=1, le=1000),
     db: Session = Depends(get_db),
@@ -241,6 +242,7 @@ def listar_movimientos_kardex(
         codigo=codigo,
         fecha_inicio=fecha_inicio,
         fecha_fin=fecha_fin,
+        solo_con_factura=solo_con_factura,
         offset=offset,
         limit=limit,
     )
@@ -258,6 +260,7 @@ def listar_movimientos_kardex_paginado(
     codigo: Optional[str] = Query(default=None),
     fecha_inicio: Optional[str] = Query(default=None),
     fecha_fin: Optional[str] = Query(default=None),
+    solo_con_factura: bool = Query(default=False),
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=50, ge=1, le=1000),
     db: Session = Depends(get_db),
@@ -272,6 +275,7 @@ def listar_movimientos_kardex_paginado(
         codigo=codigo,
         fecha_inicio=fecha_inicio,
         fecha_fin=fecha_fin,
+        solo_con_factura=solo_con_factura,
         offset=offset,
         limit=limit,
     )
@@ -288,6 +292,7 @@ def exportar_kardex_csv(
     codigo: Optional[str] = Query(default=None),
     fecha_inicio: Optional[str] = Query(default=None),
     fecha_fin: Optional[str] = Query(default=None),
+    solo_con_factura: bool = Query(default=False),
     db: Session = Depends(get_db),
 ):
     contenido = KardexService.exportar_movimientos_csv(
@@ -300,6 +305,7 @@ def exportar_kardex_csv(
         codigo=codigo,
         fecha_inicio=fecha_inicio,
         fecha_fin=fecha_fin,
+        solo_con_factura=solo_con_factura,
     )
     return PlainTextResponse(
         content=contenido,
