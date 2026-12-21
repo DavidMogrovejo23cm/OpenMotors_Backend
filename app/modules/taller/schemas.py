@@ -215,7 +215,7 @@ class BitacoraReparacionCreate(BaseModel):
 
     id_registro: IntSinBool = Field(..., validation_alias=AliasChoices("id_registro", "idRegistro"))
     id_mecanico: Optional[IntSinBool] = Field(default=None, validation_alias=AliasChoices("id_mecanico", "idMecanico"))
-    horas_trabajadas: FloatSinBool = Field(default=0.0, ge=0.0, allow_inf_nan=False, validation_alias=AliasChoices("horas_trabajadas", "horasTrabajadas"))
+    horas_trabajadas: FloatSinBool = Field(..., gt=0.0, allow_inf_nan=False, validation_alias=AliasChoices("horas_trabajadas", "horasTrabajadas"))
     descripcion_trabajo: str = Field(..., validation_alias=AliasChoices("descripcion_trabajo", "descripcionTrabajo"))
     fotos_evidencia: Optional[str] = Field(default=None, validation_alias=AliasChoices("fotos_evidencia", "fotosEvidencia"))
     repuestos_instalados: Optional[str] = Field(default=None, validation_alias=AliasChoices("repuestos_instalados", "repuestosInstalados"))
@@ -284,7 +284,7 @@ class BitacoraReparacionUpdate(BaseModel):
     """Edición de bitácora propia mientras la orden siga abierta."""
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
-    horas_trabajadas: Optional[FloatSinBool] = Field(default=None, ge=0.0, allow_inf_nan=False, validation_alias=AliasChoices("horas_trabajadas", "horasTrabajadas"))
+    horas_trabajadas: Optional[FloatSinBool] = Field(default=None, gt=0.0, allow_inf_nan=False, validation_alias=AliasChoices("horas_trabajadas", "horasTrabajadas"))
     descripcion_trabajo: Optional[str] = Field(default=None, min_length=1, validation_alias=AliasChoices("descripcion_trabajo", "descripcionTrabajo"))
     fotos_evidencia: Optional[str] = Field(default=None, validation_alias=AliasChoices("fotos_evidencia", "fotosEvidencia"))
     repuestos_instalados: Optional[str] = Field(default=None, validation_alias=AliasChoices("repuestos_instalados", "repuestosInstalados"))

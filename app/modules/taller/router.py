@@ -554,6 +554,19 @@ def actualizar_bitacora_reparacion(
     )
 
 
+@reparaciones_router.delete("/bitacora/{id_bitacora}", status_code=status.HTTP_204_NO_CONTENT)
+def eliminar_bitacora_reparacion(
+    id_bitacora: int,
+    db: Session = Depends(get_db),
+    actor: CurrentUser = Depends(require_roles("ADMIN", "MECANICO")),
+):
+    """Permite eliminar un avance de bitácora erróneo (solo autor o ADMIN, en órdenes no entregadas)."""
+    ReparacionService.eliminar_bitacora(
+        db, id_bitacora, actor.id_usuario, es_admin=("ADMIN" in actor.roles)
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @reparaciones_router.post("/danos-adicionales", status_code=status.HTTP_201_CREATED)
 def reportar_dano_adicional(payload: DanoAdicionalCreate, db: Session = Depends(get_db)):
     """

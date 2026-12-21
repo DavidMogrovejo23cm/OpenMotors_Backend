@@ -65,6 +65,69 @@ def notificar_cambio_estado_cliente(
     return notif
 
 
+def notificar_mecanicos_orden(
+    db: Session,
+    reg: Registro,
+    *,
+    id_mecanico_especifico: Optional[int] = None,
+    motivo: str = "nueva_orden",
+) -> List[NotificacionCliente]:
+    """Notifica al mecánico asignado (si hay uno específico) o a todos los mecánicos activos (si no hay asignado)."""
+    from app.modules.roles.models import Rol, UsuarioRol
+
+    veh = reg.vehiculo or db.query(Vehiculo).filter(Vehiculo.id_vehiculo == reg.id_vehiculo).first()
+    placa = veh.placa if veh else f"Orden #{reg.id_registro}"
+    veh_desc = f"{veh.marca} {veh.modelo} ({placa})".strip() if veh else f"Orden #{reg.id_registro}"
+    tipo_txt = (reg.tipo.nombre if getattr(reg, "tipo", None) else None) or (reg.descripcion or "Servicio de taller")
+
+    destinatarios: List[int] = []
+    if id_mecanico_especifico is not None:
+        destinatarios = [int(id_mecanico_especifico)]
+        if motivo == "asignacion":
+            titulo = f"Orden #{reg.id_registro} asignada ({placa})"
+            mensaje = f"Se te asignó el vehículo {veh_desc} — {tipo_txt}."
+        else:
+            titulo = f"Nueva orden asignada #{reg.id_registro} ({placa})"
+            mensaje = f"Tienes una nueva orden asignada: {veh_desc} — {tipo_txt}."
+    else:
+        rows = (
+            db.query(Usuario.id_usuario)
+            .join(UsuarioRol, UsuarioRol.id_usuario == Usuario.id_usuario)
+            .join(Rol, Rol.id_rol == UsuarioRol.id_rol)
+            .filter(
+                Rol.nombre == "MECANICO",
+                UsuarioRol.estado == 1,
+                Usuario.activo == True,  # noqa: E712
+            )
+            .distinct()
+            .all()
+        )
+        destinatarios = [int(r[0]) for r in rows]
+        if motivo == "liberada":
+            titulo = f"Orden #{reg.id_registro} sin asignar ({placa})"
+            mensaje = f"La orden de {veh_desc} ({tipo_txt}) quedó disponible para todos los mecánicos."
+        else:
+            titulo = f"Nueva orden disponible #{reg.id_registro} ({placa})"
+            mensaje = f"Orden sin mecánico específico: {veh_desc} — {tipo_txt}. Disponible para atención."
+
+    creadas: List[NotificacionCliente] = []
+    ahora = datetime.now()
+    for uid in destinatarios:
+        notif = NotificacionCliente(
+            id_usuario=uid,
+            id_registro=reg.id_registro,
+            estado_anterior=None,
+            estado_nuevo=reg.estado if reg.estado is not None else 0,
+            titulo=titulo,
+            mensaje=mensaje,
+            leida=False,
+            fecha=ahora,
+        )
+        db.add(notif)
+        creadas.append(notif)
+    return creadas
+
+
 def obtener_repuestos_consumidos_orden(db: Session, id_registro: int, ocultar_costos: bool = True) -> List[Dict[str, Any]]:
     """HU-61: Retorna los repuestos realmente consumidos (netos) de una orden sin filtrar costos internos al cliente."""
     movs = (
@@ -374,6 +437,14 @@ class OrdenMecanicoService:
             db.add(asignacion)
             db.flush()
 
+        if not existente or (existente.rol_orden == "PRINCIPAL" and rol_norm == "PRINCIPAL"):
+            notificar_mecanicos_orden(
+                db,
+                reg,
+                id_mecanico_especifico=id_mecanico,
+                motivo="asignacion",
+            )
+
         registrar_auditoria(
             db,
             actor_id,
@@ -436,6 +507,12 @@ class OrdenMecanicoService:
                 reg.id_encargado = reemplazo.id_mecanico
             else:
                 reg.id_encargado = None
+                notificar_mecanicos_orden(
+                    db,
+                    reg,
+                    id_mecanico_especifico=None,
+                    motivo="liberada",
+                )
 
         registrar_auditoria(
             db, actor_id, "ORDEN_MECANICO_RETIRADO", "OrdenMecanico", asignacion.id_asignacion,

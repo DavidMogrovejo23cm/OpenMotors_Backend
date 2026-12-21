@@ -242,6 +242,14 @@ class RegistroService:
                 )
             )
 
+        from app.modules.taller.extensiones import notificar_mecanicos_orden
+        notificar_mecanicos_orden(
+            db,
+            nuevo,
+            id_mecanico_especifico=nuevo.id_encargado,
+            motivo="nueva_orden",
+        )
+
         # Si el kilometraje de ingreso es mayor al actual de la vehiculo, actualizar la vehiculo
         if km_reg and (vehiculo.kilometraje is None or km_reg > vehiculo.kilometraje):
             vehiculo.kilometraje = km_reg
@@ -448,7 +456,17 @@ class RegistroService:
             .filter(OrdenMecanico.id_mecanico == id_encargado, OrdenMecanico.activo == True)  # noqa: E712
             .all()
         ]
-        cond = Registro.id_encargado == id_encargado
+        ids_con_cualquier_mec = [
+            row[0]
+            for row in db.query(OrdenMecanico.id_registro)
+            .filter(OrdenMecanico.activo == True)  # noqa: E712
+            .distinct()
+            .all()
+        ]
+        sin_asignar = Registro.id_encargado.is_(None)
+        if ids_con_cualquier_mec:
+            sin_asignar = sin_asignar & (~Registro.id_registro.in_(ids_con_cualquier_mec))
+        cond = (Registro.id_encargado == id_encargado) | sin_asignar
         if ids_equipo:
             cond = cond | Registro.id_registro.in_(ids_equipo)
         regs = (
@@ -1865,16 +1883,25 @@ class ReparacionService:
         # Permite anotar avances de trabajo desde que exista recepción completa y diagnóstico,
         # sin obligar a cerrar el presupuesto definitivo antes de trabajar.
         validar_etapa(db, reg, "presupuesto")
-        # Si no se pasó mecánico, hereda el encargado de la orden
-        id_mec = payload.id_mecanico or reg.id_encargado
+        actor = db.info.get("actor")
+        es_mecanico_puro = bool(actor and "MECANICO" in actor.roles and "ADMIN" not in actor.roles)
+        if payload.id_mecanico:
+            id_mec = payload.id_mecanico
+        elif es_mecanico_puro:
+            id_mec = actor.id_usuario
+        else:
+            id_mec = reg.id_encargado or (actor.id_usuario if actor else None)
         desc_limpia = (payload.descripcion_trabajo or "").strip()
         if not desc_limpia:
             raise BusinessValidationError("La descripción del trabajo en bitácora es obligatoria")
+        horas = round(float(payload.horas_trabajadas or 0.0), 2)
+        if horas <= 0:
+            raise BusinessValidationError("Las horas trabajadas deben ser mayores a 0 (ej. 0.30, 0.5, 1, 2)")
 
         bitacora = BitacoraReparacion(
             id_registro=payload.id_registro,
             id_mecanico=id_mec,
-            horas_trabajadas=float(payload.horas_trabajadas or 0.0),
+            horas_trabajadas=horas,
             descripcion_trabajo=desc_limpia,
             fotos_evidencia=payload.fotos_evidencia,
             repuestos_instalados=payload.repuestos_instalados,
@@ -1927,6 +1954,8 @@ class ReparacionService:
             bit.descripcion_trabajo = desc
         if payload.horas_trabajadas is not None:
             nuevas_horas = round(float(payload.horas_trabajadas), 2)
+            if nuevas_horas <= 0:
+                raise BusinessValidationError("Las horas trabajadas deben ser mayores a 0 (ej. 0.30, 0.5, 1, 2)")
             if nuevas_horas != float(bit.horas_trabajadas or 0.0):
                 cambio_relevante = True
             bit.horas_trabajadas = nuevas_horas
@@ -1951,6 +1980,34 @@ class ReparacionService:
         db.commit()
         db.refresh(bit)
         return bit.to_dict()
+
+    @staticmethod
+    def eliminar_bitacora(db: Session, id_bitacora: int, actor_id: int, es_admin: bool = False) -> None:
+        bit = scoped_query(db, BitacoraReparacion).filter(BitacoraReparacion.id_bitacora == id_bitacora).first()
+        if not bit:
+            raise EntityNotFoundError("Bitácora de reparación", id_bitacora)
+        reg = bit.registro or db.query(Registro).filter(Registro.id_registro == bit.id_registro).first()
+        if reg and reg.estado == EstadoOrden.ENTREGADA:
+            raise BusinessValidationError("No se puede eliminar un avance de una orden entregada")
+        if not es_admin and bit.id_mecanico != actor_id:
+            from app.core.exceptions import PermissionDeniedError
+            raise PermissionDeniedError("Solo puede eliminar sus propios avances de trabajo")
+
+        id_reg = bit.id_registro
+        desc_resumen = (bit.descripcion_trabajo or "")[:80]
+        db.delete(bit)
+        db.flush()
+        if reg:
+            from app.modules.taller.flujo import registrar_cambio_relevante_trabajo
+            registrar_cambio_relevante_trabajo(
+                db, reg, actor_id, f"Bitácora #{id_bitacora} eliminada"
+            )
+        from app.modules.sistema.auditoria import registrar_auditoria
+        registrar_auditoria(
+            db, actor_id, "BITACORA_ELIMINADA", "BitacoraReparacion", id_bitacora,
+            f"Orden #{id_reg}: bitácora #{id_bitacora} eliminada ('{desc_resumen}') por usuario #{actor_id}",
+        )
+        db.commit()
 
     @staticmethod
     def listar_bitacoras_por_registro(db: Session, id_registro: int) -> List[Dict[str, Any]]:
@@ -2096,6 +2153,21 @@ class ReparacionService:
                 permitir_devolucion=False,
             )
         validar_etapa(db, reg, "calidad")
+        if not reg.flujo_integrado:
+            from app.modules.taller.models import TrabajoSolicitado
+            trabajo_abierto = (
+                db.query(TrabajoSolicitado)
+                .filter(
+                    TrabajoSolicitado.id_registro == reg.id_registro,
+                    TrabajoSolicitado.estado.in_(["PENDIENTE", "EN_PROCESO"]),
+                )
+                .first()
+            )
+            if trabajo_abierto:
+                raise BusinessValidationError(
+                    f"Hay tareas pendientes o en proceso ('{trabajo_abierto.titulo}'); "
+                    f"complétalas o cancélalas antes de guardar el control de calidad"
+                )
         if reg.estado not in (EstadoOrden.EN_PROCESO, EstadoOrden.FINALIZADA):
             raise BusinessValidationError("El control requiere una orden en proceso o finalizada")
         if not payload.paso_inspeccion and not (payload.motivo_devolucion or "").strip():

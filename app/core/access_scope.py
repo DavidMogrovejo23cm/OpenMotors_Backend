@@ -18,9 +18,20 @@ def scoped_query(db, model):
                 orden_mecs.c.id_mecanico == actor.id_usuario,
                 orden_mecs.c.activo == True,  # noqa: E712
             )
-            condition = or_(orders.c.id_encargado == actor.id_usuario, orders.c.id_registro.in_(assigned_multi))
+            any_assigned_multi = select(orden_mecs.c.id_registro).where(
+                orden_mecs.c.activo == True,  # noqa: E712
+            )
+            unassigned = and_(
+                orders.c.id_encargado.is_(None),
+                ~orders.c.id_registro.in_(any_assigned_multi),
+            )
+            condition = or_(
+                orders.c.id_encargado == actor.id_usuario,
+                orders.c.id_registro.in_(assigned_multi),
+                unassigned,
+            )
         else:
-            condition = orders.c.id_encargado == actor.id_usuario
+            condition = or_(orders.c.id_encargado == actor.id_usuario, orders.c.id_encargado.is_(None))
     else:
         condition = orders.c.id_vehiculo.in_(select(vehicles.c.id_vehiculo).where(vehicles.c.id_usuario == actor.id_usuario))
     order_ids = select(orders.c.id_registro).where(condition)

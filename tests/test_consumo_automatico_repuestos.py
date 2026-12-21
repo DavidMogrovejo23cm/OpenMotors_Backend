@@ -234,3 +234,46 @@ def test_stock_insuficiente_revierte_aprobacion_atomicamente(api):
     with Session(engine) as db:
         assert db.get(Producto, 1).stock == 10
         assert db.query(Presupuesto).filter_by(id_registro=rid).count() == 0
+
+
+def test_control_calidad_bloquea_tareas_pendientes_incluso_en_orden_no_integrada(api):
+    client, h, engine = api
+    # Orden #1 del fixture base es no integrada (flujo_integrado=False) y estado EN_PROCESO
+    from app.modules.taller.models import Registro
+
+    with Session(engine) as db:
+        reg = db.get(Registro, 1)
+        reg.flujo_integrado = False
+        reg.estado = 1
+        db.commit()
+
+    tarea = request_ok(
+        client,
+        "POST",
+        "/api/registros/1/trabajos",
+        h[1],
+        {"titulo": "Calibrar freno de mano", "tipo": "SOLICITADO"},
+    )
+    bloq = client.post(
+        "/api/reparaciones/control-calidad",
+        headers=h[1],
+        json={"id_registro": 1, "paso_inspeccion": True, "observaciones": "Intento con tarea abierta"},
+    )
+    assert bloq.status_code == 400
+    assert "pendientes" in bloq.text.lower() or "tareas" in bloq.text.lower()
+
+    # Al completar la tarea, sí permite guardar control de calidad
+    request_ok(
+        client,
+        "PUT",
+        f"/api/registros/1/trabajos/{tarea['id_trabajo']}",
+        h[1],
+        {"estado": "COMPLETADO"},
+    )
+    ok = client.post(
+        "/api/reparaciones/control-calidad",
+        headers=h[1],
+        json={"id_registro": 1, "paso_inspeccion": True, "observaciones": "Todas las tareas completas"},
+    )
+    assert ok.status_code == 201, ok.text
+
