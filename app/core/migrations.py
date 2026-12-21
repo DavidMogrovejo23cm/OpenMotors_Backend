@@ -121,6 +121,8 @@ def migrate_workshop_schema(engine: Engine) -> None:
             },
             "herramientas": {
                 "categoria": "VARCHAR(80) DEFAULT 'GENERAL'",
+                "modelo": "VARCHAR(100)",
+                "ruta_imagen": "VARCHAR(500)",
                 "cantidad": "INTEGER NOT NULL DEFAULT 1",
                 "actualizado_por": "INTEGER",
             },

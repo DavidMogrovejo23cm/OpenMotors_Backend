@@ -23,6 +23,11 @@ def _verificar_acceso_recurso(db: Session, ruta_relativa: str) -> None:
     if carpeta in ("productos", "perfiles", "usuarios"):
         return
 
+    if carpeta == "herramientas":
+        if "MECANICO" in actor.roles:
+            return
+        raise HTTPException(status_code=403, detail="No tiene permisos para acceder a imágenes de herramientas")
+
     # Evidencias privadas de taller / comprobantes / facturas de proveedor
     if carpeta in ("facturas_proveedores", "compras_proveedores"):
         if "MECANICO" in actor.roles and "inventario_entradas" in actor.permisos:
