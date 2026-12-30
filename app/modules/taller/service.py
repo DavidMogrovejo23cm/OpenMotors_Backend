@@ -671,20 +671,6 @@ class RegistroService:
                 raise BusinessValidationError("Registre la entrega con la firma y datos de quien recibe")
             if nuevo_estado == 1: validar_etapa(db, reg, "diagnostico")
             if nuevo_estado == 2: validar_etapa(db, reg, "cobro")
-        elif nuevo_estado == EstadoOrden.FINALIZADA:
-            from app.modules.taller.models import TrabajoSolicitado
-            pendiente_trabajo = (
-                db.query(TrabajoSolicitado)
-                .filter(
-                    TrabajoSolicitado.id_registro == reg.id_registro,
-                    TrabajoSolicitado.estado.in_(["PENDIENTE", "EN_PROCESO"]),
-                )
-                .first()
-            )
-            if pendiente_trabajo:
-                raise BusinessValidationError(
-                    f"Hay trabajos pendientes o en proceso ('{pendiente_trabajo.titulo}'); complételos o cancélelos antes de finalizar"
-                )
         if nuevo_estado == EstadoOrden.ENTREGADA:
             costo_efectivo = float(reg.costo_total or 0.0)
             if costo_efectivo <= 0:
@@ -2391,21 +2377,6 @@ class ReparacionService:
                 permitir_devolucion=False,
             )
         validar_etapa(db, reg, "calidad")
-        if not reg.flujo_integrado:
-            from app.modules.taller.models import TrabajoSolicitado
-            trabajo_abierto = (
-                db.query(TrabajoSolicitado)
-                .filter(
-                    TrabajoSolicitado.id_registro == reg.id_registro,
-                    TrabajoSolicitado.estado.in_(["PENDIENTE", "EN_PROCESO"]),
-                )
-                .first()
-            )
-            if trabajo_abierto:
-                raise BusinessValidationError(
-                    f"Hay tareas pendientes o en proceso ('{trabajo_abierto.titulo}'); "
-                    f"complétalas o cancélalas antes de guardar el control de calidad"
-                )
         if reg.estado not in (EstadoOrden.EN_PROCESO, EstadoOrden.FINALIZADA):
             raise BusinessValidationError("El control requiere una orden en proceso o finalizada")
         if not payload.paso_inspeccion and not (payload.motivo_devolucion or "").strip():

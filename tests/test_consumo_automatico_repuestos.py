@@ -1,4 +1,6 @@
 """Pruebas del consumo automático de repuestos al aprobar o editar órdenes de trabajo."""
+import pytest
+
 from sqlalchemy.orm import Session
 
 from tests.test_permisos import api  # noqa: F401
@@ -236,44 +238,34 @@ def test_stock_insuficiente_revierte_aprobacion_atomicamente(api):
         assert db.query(Presupuesto).filter_by(id_registro=rid).count() == 0
 
 
-def test_control_calidad_bloquea_tareas_pendientes_incluso_en_orden_no_integrada(api):
+@pytest.mark.parametrize("integrada", [False, True])
+@pytest.mark.parametrize("estado_tarea", ["PENDIENTE", "EN_PROCESO"])
+def test_calidad_y_finalizacion_no_dependen_de_tareas_historicas(api, integrada, estado_tarea):
     client, h, engine = api
-    # Orden #1 del fixture base es no integrada (flujo_integrado=False) y estado EN_PROCESO
-    from app.modules.taller.models import Registro
+    from app.modules.taller.models import Registro, TrabajoSolicitado
 
+    rid = _preparar_orden_integrada(client, h) if integrada else 1
+    if integrada:
+        request_ok(client, "POST", "/api/presupuestos", h[1], {
+            "id_registro": rid, "id_vehiculo": 1, "id_usuario": 4,
+            "aprobar_inmediatamente": True,
+            "items": [{"tipo_item": "MANO_OBRA", "descripcion": "Revisión frenos", "cantidad": 1, "precio_unitario": 50}],
+        })
     with Session(engine) as db:
-        reg = db.get(Registro, 1)
-        reg.flujo_integrado = False
+        reg = db.get(Registro, rid)
         reg.estado = 1
+        db.add(TrabajoSolicitado(id_registro=rid, titulo="Tarea histórica", estado=estado_tarea))
         db.commit()
-
-    tarea = request_ok(
-        client,
-        "POST",
-        "/api/registros/1/trabajos",
-        h[1],
-        {"titulo": "Calibrar freno de mano", "tipo": "SOLICITADO"},
-    )
-    bloq = client.post(
-        "/api/reparaciones/control-calidad",
-        headers=h[1],
-        json={"id_registro": 1, "paso_inspeccion": True, "observaciones": "Intento con tarea abierta"},
-    )
-    assert bloq.status_code == 400
-    assert "pendientes" in bloq.text.lower() or "tareas" in bloq.text.lower()
-
-    # Al completar la tarea, sí permite guardar control de calidad
-    request_ok(
-        client,
-        "PUT",
-        f"/api/registros/1/trabajos/{tarea['id_trabajo']}",
-        h[1],
-        {"estado": "COMPLETADO"},
-    )
-    ok = client.post(
-        "/api/reparaciones/control-calidad",
-        headers=h[1],
-        json={"id_registro": 1, "paso_inspeccion": True, "observaciones": "Todas las tareas completas"},
-    )
+    request_ok(client, "POST", "/api/reparaciones/bitacora", h[1], {
+        "id_registro": rid, "descripcion_trabajo": "Frenos revisados", "horas_trabajadas": 1,
+    })
+    ok = client.post("/api/reparaciones/control-calidad", headers=h[1], json={
+        "id_registro": rid, "paso_inspeccion": True, "observaciones": "Inspección completa",
+    })
     assert ok.status_code == 201, ok.text
-
+    with Session(engine) as db:
+        assert db.get(Registro, rid).estado == 2
+        # Se conserva el historial, sin obligar a completar ni cancelar datos retirados de la UI.
+        assert db.query(TrabajoSolicitado).filter_by(id_registro=rid, estado=estado_tarea).count() == 1
+    if not integrada:
+        assert client.patch(f"/api/registros/{rid}/estado", headers=h[1], json={"estado": 2}).status_code == 200

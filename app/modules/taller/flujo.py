@@ -12,7 +12,6 @@ from app.modules.taller.models import (
     BitacoraReparacion,
     ControlCalidad,
     DanoAdicional,
-    TrabajoSolicitado,
 )
 
 
@@ -163,20 +162,6 @@ def validar_etapa(db, reg, etapa):
         raise BusinessValidationError("Registre los trabajos realizados antes del control de calidad")
     if scoped_query(db, DanoAdicional).filter_by(id_registro=reg.id_registro, estado="PENDIENTE").first():
         raise BusinessValidationError("Hay daños adicionales pendientes de respuesta del cliente")
-
-    # Verificar trabajos solicitados activos (los CANCELADO no bloquean)
-    trabajos_pendientes = (
-        db.query(TrabajoSolicitado)
-        .filter(
-            TrabajoSolicitado.id_registro == reg.id_registro,
-            TrabajoSolicitado.estado.in_(["PENDIENTE", "EN_PROCESO"]),
-        )
-        .first()
-    )
-    if trabajos_pendientes:
-        raise BusinessValidationError(
-            f"Hay trabajos pendientes o en proceso ('{trabajos_pendientes.titulo}'); complételos o cancélelos antes de finalizar"
-        )
 
     if etapa in ("calidad", "cobro", "entrega"):
         from app.modules.inventario.movimientos import consumo_neto

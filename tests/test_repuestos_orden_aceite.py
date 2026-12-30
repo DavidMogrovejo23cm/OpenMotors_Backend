@@ -104,7 +104,7 @@ def test_detecta_solo_cambio_aceite_motor(texto, esperado):
     assert es_cambio_aceite_motor(texto) is esperado
 
 
-def test_servicio_seleccionado_aparece_sin_reiniciar_prediccion_y_respeta_cancelacion(api):
+def test_servicio_seleccionado_no_depende_de_tareas_historicas(api):
     client, h, engine = api
     with Session(engine) as db:
         db.get(Registro, 1).descripcion = 'Cambio de aceite'
@@ -115,7 +115,7 @@ def test_servicio_seleccionado_aparece_sin_reiniciar_prediccion_y_respeta_cancel
     with Session(engine) as db:
         db.add(TrabajoSolicitado(id_registro=1, titulo='Cambio de aceite', estado='CANCELADO'))
         db.commit()
-    assert request_ok(client, 'GET', '/api/registros/1/flujo', h[1])['cambio_aceite_solicitado'] is False
+    assert request_ok(client, 'GET', '/api/registros/1/flujo', h[1])['cambio_aceite_solicitado'] is True
 
 
 @pytest.mark.parametrize('manual', [False, True])

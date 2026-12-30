@@ -2,7 +2,7 @@
 import re
 import unicodedata
 from app.core.access_scope import scoped_query
-from app.modules.taller.models import TrabajoSolicitado, Presupuesto
+from app.modules.taller.models import Presupuesto
 
 
 def es_cambio_aceite_motor(texto):
@@ -14,11 +14,6 @@ def es_cambio_aceite_motor(texto):
 
 
 def cambio_aceite_solicitado(db, reg):
-    trabajos = scoped_query(db, TrabajoSolicitado).filter_by(id_registro=reg.id_registro).all()
-    aceite = [t for t in trabajos if es_cambio_aceite_motor(t.titulo)]
-    if aceite:
-        # Una tarea cancelada explícitamente no se recupera desde la descripción original.
-        return any(t.estado != 'CANCELADO' for t in aceite)
     if es_cambio_aceite_motor(reg.tipo.nombre if reg.tipo else '') or es_cambio_aceite_motor(reg.descripcion):
         return True
     p = scoped_query(db, Presupuesto).filter_by(id_registro=reg.id_registro).order_by(Presupuesto.id_presupuesto.desc()).first()

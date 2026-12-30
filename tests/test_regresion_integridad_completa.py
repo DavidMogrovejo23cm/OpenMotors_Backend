@@ -613,13 +613,7 @@ def test_punto3_cambios_en_trabajos_y_bitacora_invalidan_calidad_y_reabren_orden
 
     bit = c.post("/api/reparaciones/bitacora", json={"id_registro": id_reg, "horas_trabajadas": 2.0, "descripcion_trabajo": "Ajuste inicial"}, headers=h).json()
 
-    # Trabajo t1 aún está PENDIENTE -> calidad debe BLOQUEARSE
-    r_cc_block = c.post("/api/reparaciones/control-calidad", json={"id_registro": id_reg, "paso_inspeccion": True, "observaciones": "Intento"}, headers=h)
-    assert r_cc_block.status_code == 400
-    assert "pendientes" in r_cc_block.text.lower() or "trabajo" in r_cc_block.text.lower()
-
-    # Completar t1 (t2 sigue CANCELADO y d_rej sigue RECHAZADO) -> calidad APROBADA (estado=2 FINALIZADA)
-    assert c.put(f"/api/registros/{id_reg}/trabajos/{t1['id_trabajo']}", json={"estado": "COMPLETADO"}, headers=h).status_code == 200
+    # Las tareas históricas pendientes o canceladas ya no condicionan calidad.
     r_cc1 = c.post("/api/reparaciones/control-calidad", json={"id_registro": id_reg, "paso_inspeccion": True, "observaciones": "Inspección 1 OK"}, headers=h)
     assert r_cc1.status_code == 201
     assert r_cc1.json()["estado_orden"] == 2
