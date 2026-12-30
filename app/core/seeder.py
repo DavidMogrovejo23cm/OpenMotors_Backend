@@ -10,6 +10,7 @@ from app.core.migrations import (
     migrate_workshop_schema,
     migrate_users_security_schema,
     migrate_finance_schema,
+    migrate_user_delete_constraints,
 )
 from app.modules.inventario.movimientos import OperacionInventario
 from app.modules.herramientas.models import Herramienta
@@ -67,6 +68,7 @@ def init_db_and_seed() -> None:
     migrate_finance_schema(engine)
     Base.metadata.create_all(bind=engine)
     migrate_workshop_schema(engine)
+    migrate_user_delete_constraints(engine)
     from app.core.integrity import migrate_integrity
     migrate_integrity(engine)
     db: Session = SessionLocal()

@@ -12,11 +12,11 @@ class PagoOrden(Base):
     __table_args__ = (UniqueConstraint("id_registro", "id_operacion"), CheckConstraint("monto > 0", name="ck_pagos_orden_monto"))
     id_operacion = Column(String(100), nullable=True)
     id_pago = Column(Integer, primary_key=True)
-    id_registro = Column(Integer, ForeignKey("registros.id_registro"), nullable=False, index=True)
+    id_registro = Column(Integer, ForeignKey("registros.id_registro", ondelete="CASCADE"), nullable=False, index=True)
     monto = Column(Numeric(12, 2), nullable=False)
     metodo = Column(String(30), nullable=False)
     referencia = Column(String(100), nullable=True)
-    id_usuario = Column(Integer, ForeignKey("usuarios.id_usuario"), nullable=False)
+    id_usuario = Column(Integer, ForeignKey("usuarios.id_usuario", ondelete="SET NULL"), nullable=True)
     fecha = Column(DateTime, nullable=False, default=datetime.now)
 
 def registrar_abono(db: Session, reg, monto, metodo: str, actor: int, referencia=None, id_operacion=None):

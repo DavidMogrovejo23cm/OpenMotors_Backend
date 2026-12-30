@@ -129,3 +129,115 @@ def test_rf06_edicion_cliente_por_recepcion_y_auditoria(api):
     aud = client.get("/api/sistema/auditoria?accion=USUARIO_ACTUALIZADO", headers=headers[1])
     assert aud.status_code == 200
     assert len(aud.json()) >= 1
+
+
+def test_eliminar_cuenta_borra_fisicamente_con_historial_y_libera_reservas(api):
+    from datetime import datetime
+    from decimal import Decimal
+    from app.modules.inventario.models import Categoria, Producto, ReservaRepuesto
+    from app.modules.taller.models import (
+        Registro,
+        DiagnosticoVehiculo,
+        BitacoraReparacion,
+        CargoCobroOrden,
+    )
+    from app.modules.taller.pagos import PagoOrden
+    from app.modules.vehiculos.models import Vehiculo
+
+    client, headers, engine = api
+
+    # Un no-admin no puede eliminar cuentas
+    assert client.delete("/api/usuarios/4", headers=headers[2]).status_code == 403
+    # El admin no puede eliminarse a sí mismo ni al único admin activo
+    assert client.delete("/api/usuarios/1", headers=headers[1]).status_code == 400
+
+    # Crear historial real para el mecánico u2 (diagnóstico, bitácora, cobro y cargo en la orden 1 de u4)
+    # y para el cliente u4 (vehículo 1, orden 1 con pago y reserva activa de inventario)
+    with Session(engine) as db:
+        cat = Categoria(nombre="Filtros Test")
+        db.add(cat)
+        db.flush()
+        prod = Producto(
+            nombre="Filtro Aceite Test",
+            codigo_personal="COD-DEL-1",
+            pvp=20.0,
+            costo=10.0,
+            stock=5,
+            stock_reservado=2,
+            stock_minimo=1,
+            id_categoria=cat.id_categoria,
+        )
+        db.add(prod)
+        db.flush()
+        id_prod = prod.id_producto
+
+        diag = DiagnosticoVehiculo(
+            id_vehiculo=1,
+            id_mecanico=2,
+            id_registro=1,
+            fecha=datetime.now(),
+            observaciones_generales="Diagnóstico previo",
+        )
+        bit = BitacoraReparacion(
+            id_registro=1,
+            id_mecanico=2,
+            horas_trabajadas=1.5,
+            descripcion_trabajo="Avance técnico",
+        )
+        pago = PagoOrden(
+            id_registro=1,
+            monto=Decimal("25.00"),
+            metodo="EFECTIVO",
+            id_usuario=2,
+            id_operacion="op-pago-u2",
+        )
+        cargo = CargoCobroOrden(
+            id_registro=1,
+            id_usuario=2,
+            id_operacion="op-cargo-u2",
+            descripcion="Insumo menor",
+            monto=Decimal("5.00"),
+        )
+        reserva = ReservaRepuesto(
+            id_registro=1,
+            id_producto=id_prod,
+            cantidad=2,
+            estado="RESERVADO",
+            id_usuario=2,
+        )
+        db.add_all([diag, bit, pago, cargo, reserva])
+        db.commit()
+        id_diag = diag.id_diagnostico
+        id_pago = pago.id_pago
+        id_cargo = cargo.id_cargo
+
+    # 1. Eliminar mecánico u2 con historial operativo -> borrado físico real (NO suspensión)
+    res_del_mec = client.delete("/api/usuarios/2", headers=headers[1])
+    assert res_del_mec.status_code == 204, res_del_mec.text
+    assert client.get("/api/usuarios/2", headers=headers[1]).status_code == 404
+    # Su token deja de funcionar inmediatamente
+    assert client.get("/api/registros", headers=headers[2]).status_code == 401
+
+    with Session(engine) as db:
+        assert db.get(Usuario, 2) is None
+        # El historial en la orden 1 se conserva desvinculado del mecánico eliminado
+        assert db.get(DiagnosticoVehiculo, id_diag).id_mecanico is None
+        assert db.get(PagoOrden, id_pago).id_usuario is None
+        assert db.get(CargoCobroOrden, id_cargo).id_usuario is None
+        assert db.get(Registro, 1).id_encargado is None
+
+    # 2. Eliminar cliente u4 con vehículo, orden con pago y reserva activa -> borrado físico y libera stock reservado
+    res_del_cli = client.delete("/api/usuarios/4", headers=headers[1])
+    assert res_del_cli.status_code == 204, res_del_cli.text
+    assert client.get("/api/usuarios/4", headers=headers[1]).status_code == 404
+
+    with Session(engine) as db:
+        assert db.get(Usuario, 4) is None
+        assert db.get(Vehiculo, 1) is None
+        assert db.get(Registro, 1) is None
+        assert db.get(Producto, id_prod).stock_reservado == 0
+        acciones = [
+            a.accion
+            for a in db.query(AuditoriaOperacion).filter(AuditoriaOperacion.entidad == "Usuario").all()
+        ]
+        assert acciones.count("USUARIO_ELIMINADO") == 2

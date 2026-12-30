@@ -104,7 +104,7 @@ class DiagnosticoVehiculo(Base):
 
     id_diagnostico = Column("id_diagnostico", Integer, primary_key=True, index=True, autoincrement=True)
     id_vehiculo = Column("id_vehiculo", Integer, ForeignKey("vehiculos.id_vehiculo", ondelete="CASCADE"), nullable=False, index=True)
-    id_mecanico = Column("id_mecanico", Integer, ForeignKey("usuarios.id_usuario", ondelete="SET NULL"), nullable=False, index=True)
+    id_mecanico = Column("id_mecanico", Integer, ForeignKey("usuarios.id_usuario", ondelete="SET NULL"), nullable=True, index=True)
     id_registro = Column("id_registro", Integer, ForeignKey("registros.id_registro", ondelete="SET NULL"), nullable=True, index=True)
     id_recepcion = Column("id_recepcion", Integer, ForeignKey("recepciones_vehiculo.id_recepcion", ondelete="SET NULL"), nullable=True, index=True)
     fecha = Column("fecha", DateTime, nullable=False, default=datetime.now)
@@ -672,7 +672,7 @@ class CargoCobroOrden(Base):
     )
     id_cargo = Column(Integer, primary_key=True)
     id_registro = Column(Integer, ForeignKey("registros.id_registro", ondelete="CASCADE"), nullable=False, index=True)
-    id_usuario = Column(Integer, ForeignKey("usuarios.id_usuario"), nullable=False)
+    id_usuario = Column(Integer, ForeignKey("usuarios.id_usuario", ondelete="SET NULL"), nullable=True)
     id_operacion = Column(String(100), nullable=False)
     descripcion = Column(String(200), nullable=False)
     monto = Column(Numeric(12, 2), nullable=False)

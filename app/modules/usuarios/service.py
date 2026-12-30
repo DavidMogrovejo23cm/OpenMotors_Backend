@@ -291,6 +291,36 @@ class UsuarioService:
 
     @staticmethod
     def eliminar(db: Session, id_usuario: int) -> None:
+        from app.modules.vehiculos.models import Vehiculo
+        from app.modules.taller.models import (
+            Registro,
+            DiagnosticoVehiculo,
+            DetalleDiagnostico,
+            RecepcionVehiculo,
+            Presupuesto,
+            ItemPresupuesto,
+            BitacoraReparacion,
+            DanoAdicional,
+            ControlCalidad,
+            EntregaVehiculo,
+            TrabajoSolicitado,
+            OrdenMecanico,
+            RecomendacionOrden,
+            EnlaceSeguimiento,
+            NotificacionCliente,
+            CargoCobroOrden,
+        )
+        from app.modules.taller.pagos import PagoOrden
+        from app.modules.inventario.models import MovimientoKardex, ReservaRepuesto, Producto
+        from app.modules.facturacion.models import Factura, NotaDeVenta, ItemNotaDeVenta
+        from app.modules.finanzas.models import PagoEmpleado, MovimientoCaja, CierreCaja
+        from app.modules.personal.models import PerfilLaboral, HorarioTrabajo, AsistenciaPersonal
+        from app.modules.herramientas.models import Herramienta
+        from app.modules.mantenimiento.models import MantenimientoRealizado, AlertaEnviada, CitaMantenimiento
+        from app.modules.combustible.models import CargaCombustible
+        from app.modules.rutas.models import Ruta
+        from app.modules.sistema.auditoria import AuditoriaOperacion
+
         usuario = UsuarioService.obtener_por_id(db, id_usuario)
         actor = db.info.get("actor")
         actor_id = actor.id_usuario if actor else None
@@ -298,32 +328,200 @@ class UsuarioService:
             raise BusinessValidationError("No puedes eliminar tu propia cuenta en sesión")
         if UsuarioService._es_ultimo_admin_activo(db, id_usuario):
             raise BusinessValidationError("No se puede eliminar al único administrador activo del sistema")
-        if UsuarioService._tiene_actividad_historica(db, id_usuario):
-            # Conservar trazabilidad: desactivación lógica en lugar de borrado físico
-            usuario.activo = False
-            usuario.token_version = int(usuario.token_version or 1) + 1
-            registrar_auditoria(
-                db,
-                actor_id,
-                "USUARIO_DESACTIVADO_POR_HISTORIAL",
-                "Usuario",
-                usuario.id_usuario,
-                f"Cuenta desactivada lógicamente al tener historial asociado: {usuario.nombre_usuario}",
+
+        nombre_eliminado = usuario.nombre_usuario
+        ruta_imagen = usuario.ruta_imagen
+
+        # 1. Si el usuario posee vehículos, liberar reservas activas y eliminar explícitamente sus órdenes y vehículos
+        vehiculo_ids = [
+            row[0]
+            for row in db.query(Vehiculo.id_vehiculo).filter(Vehiculo.id_usuario == id_usuario).all()
+        ]
+        if vehiculo_ids:
+            registro_ids = [
+                row[0]
+                for row in db.query(Registro.id_registro).filter(Registro.id_vehiculo.in_(vehiculo_ids)).all()
+            ]
+            if registro_ids:
+                reservas_activas = (
+                    db.query(ReservaRepuesto)
+                    .filter(
+                        ReservaRepuesto.id_registro.in_(registro_ids),
+                        ReservaRepuesto.estado == "RESERVADO",
+                    )
+                    .order_by(ReservaRepuesto.id_producto.asc(), ReservaRepuesto.id_reserva.asc())
+                    .all()
+                )
+                cantidades_por_producto: Dict[int, int] = {}
+                for res in reservas_activas:
+                    cantidades_por_producto[res.id_producto] = (
+                        cantidades_por_producto.get(res.id_producto, 0) + int(res.cantidad or 0)
+                    )
+                for id_prod in sorted(cantidades_por_producto):
+                    prod = db.query(Producto).filter(Producto.id_producto == id_prod).first()
+                    if prod is not None:
+                        prod.stock_reservado = max(
+                            0,
+                            int(prod.stock_reservado or 0) - cantidades_por_producto[id_prod],
+                        )
+                db.query(ReservaRepuesto).filter(ReservaRepuesto.id_registro.in_(registro_ids)).delete(
+                    synchronize_session=False
+                )
+                db.query(MovimientoKardex).filter(MovimientoKardex.id_registro.in_(registro_ids)).update(
+                    {MovimientoKardex.id_registro: None},
+                    synchronize_session=False,
+                )
+                db.query(MovimientoCaja).filter(MovimientoCaja.id_registro.in_(registro_ids)).update(
+                    {MovimientoCaja.id_registro: None},
+                    synchronize_session=False,
+                )
+                db.query(DiagnosticoVehiculo).filter(DiagnosticoVehiculo.id_registro.in_(registro_ids)).update(
+                    {DiagnosticoVehiculo.id_registro: None},
+                    synchronize_session=False,
+                )
+                db.query(RecepcionVehiculo).filter(RecepcionVehiculo.id_registro.in_(registro_ids)).update(
+                    {RecepcionVehiculo.id_registro: None},
+                    synchronize_session=False,
+                )
+
+                nota_ids = [
+                    row[0]
+                    for row in db.query(NotaDeVenta.id_nota_venta)
+                    .filter(NotaDeVenta.id_registro.in_(registro_ids))
+                    .all()
+                ]
+                if nota_ids:
+                    db.query(ItemNotaDeVenta).filter(
+                        ItemNotaDeVenta.id_nota_venta.in_(nota_ids)
+                    ).delete(synchronize_session=False)
+                    db.query(NotaDeVenta).filter(NotaDeVenta.id_nota_venta.in_(nota_ids)).delete(
+                        synchronize_session=False
+                    )
+
+                presupuesto_ids = [
+                    row[0]
+                    for row in db.query(Presupuesto.id_presupuesto)
+                    .filter(Presupuesto.id_registro.in_(registro_ids))
+                    .all()
+                ]
+                if presupuesto_ids:
+                    db.query(ItemPresupuesto).filter(
+                        ItemPresupuesto.id_presupuesto.in_(presupuesto_ids)
+                    ).delete(synchronize_session=False)
+                    db.query(Presupuesto).filter(
+                        Presupuesto.id_presupuesto.in_(presupuesto_ids)
+                    ).delete(synchronize_session=False)
+
+                for modelo_hijo in (
+                    BitacoraReparacion,
+                    DanoAdicional,
+                    ControlCalidad,
+                    EntregaVehiculo,
+                    TrabajoSolicitado,
+                    OrdenMecanico,
+                    RecomendacionOrden,
+                    EnlaceSeguimiento,
+                    NotificacionCliente,
+                    PagoOrden,
+                    CargoCobroOrden,
+                ):
+                    db.query(modelo_hijo).filter(modelo_hijo.id_registro.in_(registro_ids)).delete(
+                        synchronize_session=False
+                    )
+                db.query(Registro).filter(Registro.id_registro.in_(registro_ids)).delete(
+                    synchronize_session=False
+                )
+
+            diag_ids = [
+                row[0]
+                for row in db.query(DiagnosticoVehiculo.id_diagnostico)
+                .filter(DiagnosticoVehiculo.id_vehiculo.in_(vehiculo_ids))
+                .all()
+            ]
+            if diag_ids:
+                db.query(DetalleDiagnostico).filter(
+                    DetalleDiagnostico.id_diagnostico.in_(diag_ids)
+                ).delete(synchronize_session=False)
+                db.query(DiagnosticoVehiculo).filter(
+                    DiagnosticoVehiculo.id_diagnostico.in_(diag_ids)
+                ).delete(synchronize_session=False)
+
+            for modelo_veh in (
+                RecepcionVehiculo,
+                CitaMantenimiento,
+                MantenimientoRealizado,
+                AlertaEnviada,
+                CargaCombustible,
+            ):
+                db.query(modelo_veh).filter(modelo_veh.id_vehiculo.in_(vehiculo_ids)).delete(
+                    synchronize_session=False
+                )
+            db.query(Vehiculo).filter(Vehiculo.id_vehiculo.in_(vehiculo_ids)).delete(
+                synchronize_session=False
             )
-            db.commit()
-            return
-        if usuario.ruta_imagen:
-            storage_service.delete_file(usuario.ruta_imagen)
+
+        # 2. Eliminar registros personales directos del usuario (garantiza limpieza en PostgreSQL y SQLite)
+        for modelo_propio, col_propia in (
+            (CitaMantenimiento, CitaMantenimiento.id_usuario),
+            (NotificacionCliente, NotificacionCliente.id_usuario),
+            (OrdenMecanico, OrdenMecanico.id_mecanico),
+            (Ruta, Ruta.id_usuario),
+            (PerfilLaboral, PerfilLaboral.id_usuario),
+            (HorarioTrabajo, HorarioTrabajo.id_usuario),
+            (AsistenciaPersonal, AsistenciaPersonal.id_usuario),
+            (RecuperacionContrasena, RecuperacionContrasena.id_usuario),
+            (TokenRevocado, TokenRevocado.id_usuario),
+        ):
+            db.query(modelo_propio).filter(col_propia == id_usuario).delete(synchronize_session=False)
+
+        # 3. Desvincular referencias operativas para conservar historial del taller, caja y facturación
+        desvinculaciones = (
+            (DiagnosticoVehiculo, DiagnosticoVehiculo.id_mecanico),
+            (PagoOrden, PagoOrden.id_usuario),
+            (CargoCobroOrden, CargoCobroOrden.id_usuario),
+            (Registro, Registro.id_encargado),
+            (RecepcionVehiculo, RecepcionVehiculo.id_encargado),
+            (Presupuesto, Presupuesto.id_usuario),
+            (BitacoraReparacion, BitacoraReparacion.id_mecanico),
+            (DanoAdicional, DanoAdicional.id_mecanico),
+            (ControlCalidad, ControlCalidad.id_revisor),
+            (EntregaVehiculo, EntregaVehiculo.id_usuario_entrega),
+            (TrabajoSolicitado, TrabajoSolicitado.creado_por),
+            (OrdenMecanico, OrdenMecanico.asignado_por),
+            (RecomendacionOrden, RecomendacionOrden.id_mecanico),
+            (EnlaceSeguimiento, EnlaceSeguimiento.creado_por),
+            (MovimientoKardex, MovimientoKardex.id_usuario),
+            (ReservaRepuesto, ReservaRepuesto.id_usuario),
+            (Factura, Factura.id_usuario),
+            (NotaDeVenta, NotaDeVenta.id_usuario_cajero),
+            (AuditoriaOperacion, AuditoriaOperacion.id_usuario),
+            (AsistenciaPersonal, AsistenciaPersonal.registrado_por),
+            (PagoEmpleado, PagoEmpleado.id_usuario_registro),
+            (PagoEmpleado, PagoEmpleado.anulado_por),
+            (MovimientoCaja, MovimientoCaja.id_usuario),
+            (CierreCaja, CierreCaja.id_usuario_apertura),
+            (CierreCaja, CierreCaja.id_usuario_cierre),
+            (Herramienta, Herramienta.actualizado_por),
+        )
+        for modelo, columna in desvinculaciones:
+            db.query(modelo).filter(columna == id_usuario).update(
+                {columna: None},
+                synchronize_session=False,
+            )
+
+        db.flush()
+        db.delete(usuario)
         registrar_auditoria(
             db,
             actor_id,
             "USUARIO_ELIMINADO",
             "Usuario",
-            usuario.id_usuario,
-            f"Cuenta sin historial eliminada: {usuario.nombre_usuario}",
+            id_usuario,
+            f"Cuenta eliminada permanentemente: {nombre_eliminado}",
         )
-        db.delete(usuario)
         db.commit()
+        if ruta_imagen:
+            storage_service.delete_file(ruta_imagen)
 
     @staticmethod
     def login(db: Session, identificador: str, contrasena: str) -> Dict[str, Any]:

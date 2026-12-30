@@ -205,3 +205,63 @@ def migrate_finance_schema(engine: Engine) -> None:
         for name, definition in additions.items():
             if name not in columns:
                 connection.execute(text(f"ALTER TABLE pagos_empleado ADD COLUMN {name} {definition}"))
+
+
+def migrate_user_delete_constraints(engine: Engine) -> None:
+    """Asegura en PostgreSQL las reglas ON DELETE y nulabilidad necesarias para eliminar cuentas."""
+    if engine.dialect.name != "postgresql":
+        return
+
+    fk_specs = [
+        ("diagnostico_vehiculo", "id_mecanico", "usuarios", "id_usuario", "SET NULL", True),
+        ("pagos_orden", "id_usuario", "usuarios", "id_usuario", "SET NULL", True),
+        ("pagos_orden", "id_registro", "registros", "id_registro", "CASCADE", False),
+        ("cargos_cobro_orden", "id_usuario", "usuarios", "id_usuario", "SET NULL", True),
+    ]
+
+    with engine.begin() as connection:
+        insp = inspect(connection)
+        tables = set(insp.get_table_names())
+        for table, column, ref_table, ref_col, ondelete, drop_not_null in fk_specs:
+            if table not in tables:
+                continue
+            cols = {c["name"]: c for c in insp.get_columns(table)}
+            if column not in cols:
+                continue
+            if drop_not_null and not cols[column].get("nullable", True):
+                connection.execute(text(f"ALTER TABLE {table} ALTER COLUMN {column} DROP NOT NULL"))
+                logger.info("Esquema migrado: %s.%s ahora permite NULL", table, column)
+
+            fks = insp.get_foreign_keys(table)
+            matching_fks = [
+                fk for fk in fks
+                if fk.get("constrained_columns") == [column]
+                and fk.get("referred_table") == ref_table
+            ]
+            already_ok = any(
+                (fk.get("options", {}).get("ondelete") or "").upper() == ondelete
+                for fk in matching_fks
+            )
+            if already_ok:
+                continue
+
+            for fk in matching_fks:
+                fk_name = fk.get("name")
+                if fk_name:
+                    connection.execute(text(f'ALTER TABLE {table} DROP CONSTRAINT IF EXISTS "{fk_name}"'))
+
+            new_fk_name = f"fk_{table}_{column}_{ref_table}"
+            connection.execute(
+                text(
+                    f'ALTER TABLE {table} ADD CONSTRAINT "{new_fk_name}" '
+                    f"FOREIGN KEY ({column}) REFERENCES {ref_table} ({ref_col}) ON DELETE {ondelete}"
+                )
+            )
+            logger.info(
+                "Esquema migrado: FK %s.%s -> %s.%s actualizada a ON DELETE %s",
+                table,
+                column,
+                ref_table,
+                ref_col,
+                ondelete,
+            )
