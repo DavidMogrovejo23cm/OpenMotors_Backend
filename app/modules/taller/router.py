@@ -13,6 +13,7 @@ from app.modules.facturacion.models import NotaDeVenta
 from app.modules.taller.pagos import registrar_abono
 from app.core.exceptions import EntityNotFoundError
 from app.modules.taller.schemas import (
+    CargoCobroCreate,
     RepuestoOrdenCreate,
     TipoCreate,
     RegistroCreate,
@@ -955,3 +956,14 @@ def utilizar_repuesto_orden(
 ):
     from app.modules.taller.repuestos_orden import agregar_y_utilizar
     return agregar_y_utilizar(db, id_registro, payload, actor.id_usuario)
+
+
+@registros_router.post("/{id_registro}/cargos-cobro")
+def agregar_cargo_cobro(
+    id_registro: int,
+    payload: CargoCobroCreate,
+    db: Session = Depends(get_db),
+    actor: CurrentUser = Depends(require_roles("ADMIN")),
+):
+    from app.modules.taller.cargos_cobro import agregar_cargo
+    return agregar_cargo(db, id_registro, payload, actor.id_usuario)

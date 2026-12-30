@@ -29,13 +29,23 @@ def total_danos_aprobados_orden(db, id_registro: int) -> float:
     return round(sum(float(d.costo_estimado or 0.0) for d in danos), 2)
 
 
+def total_cargos_cobro_orden(db, id_registro: int) -> float:
+    from app.modules.taller.models import CargoCobroOrden
+    cargos = scoped_query(db, CargoCobroOrden).filter_by(id_registro=id_registro).all()
+    return round(sum(float(c.monto) for c in cargos), 2)
+
+
+def total_adicionales_cobro_orden(db, id_registro: int) -> float:
+    return round(total_danos_aprobados_orden(db, id_registro) + total_cargos_cobro_orden(db, id_registro), 2)
+
+
 def recalcular(db, reg, p, actor_id):
     for it in p.items:
         it.subtotal = round(float(it.cantidad) * float(it.precio_unitario), 2)
     p.subtotal_mano_obra = round(sum(it.subtotal for it in p.items if it.tipo_item == 'MANO_OBRA'), 2)
     p.subtotal_repuestos = round(sum(it.subtotal for it in p.items if it.tipo_item != 'MANO_OBRA'), 2)
     p.total_presupuestado = max(0, round(p.subtotal_mano_obra + p.subtotal_repuestos - float(p.descuento or 0), 2))
-    total_danos_aprobados = total_danos_aprobados_orden(db, reg.id_registro)
+    total_danos_aprobados = total_adicionales_cobro_orden(db, reg.id_registro)
     aprobados = [it for it in p.items if it.estado_aprobacion == 'APROBADO']
     if not p.items:
         if p.estado in ('APROBADO_TOTAL', 'APROBADO_PARCIAL'):

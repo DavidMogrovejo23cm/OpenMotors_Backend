@@ -1,5 +1,5 @@
 from datetime import date, datetime
-from sqlalchemy import Column, Integer, String, Float, Date, DateTime, ForeignKey, Boolean
+from sqlalchemy import Column, Integer, String, Float, Date, DateTime, ForeignKey, Boolean, Numeric, UniqueConstraint, CheckConstraint
 from sqlalchemy.orm import relationship
 
 from app.core.database import Base
@@ -661,3 +661,22 @@ class NotificacionCliente(Base):
 
 
 
+
+
+class CargoCobroOrden(Base):
+    """Importes añadidos en cobro; persisten al recalcular presupuestos y comprobantes."""
+    __tablename__ = "cargos_cobro_orden"
+    __table_args__ = (
+        UniqueConstraint("id_registro", "id_operacion", name="uq_cargo_cobro_operacion"),
+        CheckConstraint("monto > 0", name="ck_cargo_cobro_positivo"),
+    )
+    id_cargo = Column(Integer, primary_key=True)
+    id_registro = Column(Integer, ForeignKey("registros.id_registro", ondelete="CASCADE"), nullable=False, index=True)
+    id_usuario = Column(Integer, ForeignKey("usuarios.id_usuario"), nullable=False)
+    id_operacion = Column(String(100), nullable=False)
+    descripcion = Column(String(200), nullable=False)
+    monto = Column(Numeric(12, 2), nullable=False)
+    fecha = Column(DateTime, nullable=False, default=datetime.now)
+
+    def to_dict(self):
+        return {"id": self.id_cargo, "descripcion": self.descripcion, "monto": float(self.monto)}

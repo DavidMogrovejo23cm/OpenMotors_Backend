@@ -8,6 +8,7 @@ from sqlalchemy import func
 
 from app.core.exceptions import EntityNotFoundError, BusinessValidationError
 from app.modules.taller.models import (
+    CargoCobroOrden,
     Tipo,
     Registro,
     DiagnosticoVehiculo,
@@ -78,6 +79,19 @@ class TipoService:
         t = TipoService.obtener_por_id(db, id_tipo)
         db.delete(t)
         db.commit()
+
+
+def _conciliar_detalles_cargos(detalles, nota, cargos):
+    """Usa el comprobante vigente si la factura original ya no refleja el cobro."""
+    if nota and cargos:
+        total_detalles = round(sum(float(d.get("subtotal") or 0) for d in detalles), 2)
+        total_nota = round(sum(float(it.subtotal or 0) for it in nota.items), 2)
+        if total_detalles != total_nota:
+            return [{"idDetalleFactura": it.id_item, "tipo_item": it.tipo_item,
+                     "id_producto": it.id_producto, "idProducto": it.id_producto,
+                     "descripcion": it.descripcion, "cantidad": it.cantidad,
+                     "precioUnitario": it.precio_unitario, "subtotal": it.subtotal} for it in nota.items]
+    return detalles
 
 
 class RegistroService:
@@ -170,8 +184,8 @@ class RegistroService:
         if reg.id_factura:
             factura = reg.factura or scoped_query(db, Factura).filter(Factura.id_factura == reg.id_factura).first()
             if factura and factura.costo_total is not None and factura.costo_total > 0:
-                from app.modules.taller.repuestos_orden import total_danos_aprobados_orden
-                costo_final = round(float(factura.costo_total) + total_danos_aprobados_orden(db, reg.id_registro), 2)
+                from app.modules.taller.repuestos_orden import total_adicionales_cobro_orden
+                costo_final = round(float(factura.costo_total) + total_adicionales_cobro_orden(db, reg.id_registro), 2)
             dets = (
                 scoped_query(db, DetalleFactura)
                 .filter(DetalleFactura.id_factura == reg.id_factura)
@@ -184,9 +198,18 @@ class RegistroService:
         if nota:
             costo_final = float(nota.total)
             if not reg.id_factura:
-                detalles_dto = [{"idDetalleFactura": item.id_item, "id_producto": item.id_producto, "idProducto": item.id_producto, "descripcion": item.descripcion, "cantidad": item.cantidad, "precioUnitario": item.precio_unitario, "subtotal": item.subtotal} for item in nota.items]
+                detalles_dto = [{"idDetalleFactura": item.id_item, "tipo_item": item.tipo_item, "id_producto": item.id_producto, "idProducto": item.id_producto, "descripcion": item.descripcion, "cantidad": item.cantidad, "precioUnitario": item.precio_unitario, "subtotal": item.subtotal} for item in nota.items]
+        cargos_cobro = scoped_query(db, CargoCobroOrden).filter_by(id_registro=reg.id_registro).order_by(CargoCobroOrden.id_cargo).all()
+        if reg.id_factura or not nota:
+            detalles_dto = [*detalles_dto, *[
+                {"idDetalleFactura": -it.id_cargo, "tipo_item": "CARGO_ADICIONAL", "descripcion": it.descripcion, "cantidad": 1,
+                 "precioUnitario": float(it.monto), "subtotal": float(it.monto)}
+                for it in cargos_cobro
+            ]]
+        detalles_dto = _conciliar_detalles_cargos(detalles_dto, nota, cargos_cobro)
         pagos = scoped_query(db, PagoOrden).filter(PagoOrden.id_registro == reg.id_registro).order_by(PagoOrden.id_pago).all()
         return {
+            "cargos_cobro": [c.to_dict() for c in cargos_cobro],
             "pagos": [{"id_pago": p.id_pago, "monto": float(p.monto), "metodo": p.metodo, "fecha": p.fecha.isoformat()} for p in pagos],
             "id_registro": reg.id_registro,
             "id_vehiculo": reg.id_vehiculo,
@@ -347,6 +370,10 @@ class RegistroService:
             if n.id_registro not in notas_por_reg:
                 notas_por_reg[n.id_registro] = n
 
+        cargos_por_reg: Dict[int, list] = {}
+        for cargo in scoped_query(db, CargoCobroOrden).filter(CargoCobroOrden.id_registro.in_(reg_ids)).order_by(CargoCobroOrden.id_cargo).all():
+            cargos_por_reg.setdefault(cargo.id_registro, []).append(cargo)
+
         pagos_por_reg: Dict[int, List[Dict[str, Any]]] = {}
         pagos = (
             scoped_query(db, PagoOrden)
@@ -384,7 +411,8 @@ class RegistroService:
             if reg.id_factura:
                 if reg.factura and reg.factura.costo_total is not None and reg.factura.costo_total > 0:
                     costo_final = round(
-                        float(reg.factura.costo_total) + danos_por_reg.get(reg.id_registro, 0.0),
+                        float(reg.factura.costo_total) + danos_por_reg.get(reg.id_registro, 0.0)
+                        + sum(float(c.monto) for c in cargos_por_reg.get(reg.id_registro, [])),
                         2,
                     )
                 detalles_dto = detalles_por_fac.get(reg.id_factura, [])
@@ -396,6 +424,7 @@ class RegistroService:
                     detalles_dto = [
                         {
                             "idDetalleFactura": item.id_item,
+                            "tipo_item": item.tipo_item,
                             "id_producto": item.id_producto,
                             "idProducto": item.id_producto,
                             "descripcion": item.descripcion,
@@ -406,7 +435,16 @@ class RegistroService:
                         for item in (nota.items or [])
                     ]
 
+            cargos_cobro = cargos_por_reg.get(reg.id_registro, [])
+            if reg.id_factura or not nota:
+                detalles_dto = [*detalles_dto, *[
+                    {"idDetalleFactura": -it.id_cargo, "tipo_item": "CARGO_ADICIONAL", "descripcion": it.descripcion, "cantidad": 1,
+                     "precioUnitario": float(it.monto), "subtotal": float(it.monto)}
+                    for it in cargos_cobro
+                ]]
+            detalles_dto = _conciliar_detalles_cargos(detalles_dto, nota, cargos_cobro)
             item: Dict[str, Any] = {
+                "cargos_cobro": [c.to_dict() for c in cargos_cobro],
                 "pagos": pagos_por_reg.get(reg.id_registro, []),
                 "id_registro": reg.id_registro,
                 "id_vehiculo": reg.id_vehiculo,
@@ -633,8 +671,8 @@ class RegistroService:
 
         reg.id_factura = id_factura
         if factura.costo_total and factura.costo_total > 0:
-            from app.modules.taller.repuestos_orden import total_danos_aprobados_orden
-            reg.costo_total = round(float(factura.costo_total) + total_danos_aprobados_orden(db, id_registro), 2)
+            from app.modules.taller.repuestos_orden import total_adicionales_cobro_orden
+            reg.costo_total = round(float(factura.costo_total) + total_adicionales_cobro_orden(db, id_registro), 2)
         db.commit()
         db.refresh(reg)
         return RegistroService.construir_listado_dto(db, reg)
@@ -841,9 +879,9 @@ class RegistroService:
 
         if total_fac < Decimal("0.00"):
             raise BusinessValidationError("Los descuentos no pueden superar el subtotal de la orden")
-        from app.modules.taller.repuestos_orden import total_danos_aprobados_orden
+        from app.modules.taller.repuestos_orden import total_adicionales_cobro_orden
         fac.costo_total = float(total_fac)
-        reg.costo_total = round(float(fac.costo_total) + total_danos_aprobados_orden(db, reg.id_registro), 2)
+        reg.costo_total = round(float(fac.costo_total) + total_adicionales_cobro_orden(db, reg.id_registro), 2)
         if payload.observaciones is not None:
             reg.observaciones = payload.observaciones
         db.commit()
@@ -1586,9 +1624,9 @@ class PresupuestoService:
         presupuesto.total_aprobado = presupuesto.total_presupuestado if aprobar_directo else 0.0
 
         if aprobar_directo and reg:
-            from app.modules.taller.repuestos_orden import total_danos_aprobados_orden
+            from app.modules.taller.repuestos_orden import total_adicionales_cobro_orden
             from app.modules.taller.pagos import recalcular_estado_pago_registro
-            danos_aprobados = total_danos_aprobados_orden(db, reg.id_registro)
+            danos_aprobados = total_adicionales_cobro_orden(db, reg.id_registro)
             reg.costo_total = round(float(presupuesto.total_aprobado or 0.0) + danos_aprobados, 2)
             recalcular_estado_pago_registro(reg)
             if reg.estado == EstadoOrden.PENDIENTE or (reg.flujo_integrado and reg.estado == EstadoOrden.FINALIZADA):
@@ -1768,7 +1806,7 @@ class PresupuestoService:
         )
 
         if queda_aprobado:
-            from app.modules.taller.repuestos_orden import total_danos_aprobados_orden
+            from app.modules.taller.repuestos_orden import total_adicionales_cobro_orden
             if not p.fecha_respuesta:
                 p.fecha_respuesta = datetime.now()
             if payload.items is None and p.estado == "APROBADO_PARCIAL" and not aprobar_directo:
@@ -1783,7 +1821,7 @@ class PresupuestoService:
                 for item in p.items:
                     item.estado_aprobacion = "APROBADO"
                 p.total_aprobado = p.total_presupuestado
-            danos_aprobados = total_danos_aprobados_orden(db, reg.id_registro)
+            danos_aprobados = total_adicionales_cobro_orden(db, reg.id_registro)
             reg.costo_total = round(float(p.total_aprobado or 0.0) + danos_aprobados, 2)
             from app.modules.taller.pagos import recalcular_estado_pago_registro
             recalcular_estado_pago_registro(reg)
@@ -1913,9 +1951,9 @@ class PresupuestoService:
                 item.estado_aprobacion = "APROBADO"
             p.total_aprobado = p.total_presupuestado
             if reg:
-                from app.modules.taller.repuestos_orden import total_danos_aprobados_orden
+                from app.modules.taller.repuestos_orden import total_adicionales_cobro_orden
                 from app.modules.taller.pagos import recalcular_estado_pago_registro
-                danos_aprobados = total_danos_aprobados_orden(db, reg.id_registro)
+                danos_aprobados = total_adicionales_cobro_orden(db, reg.id_registro)
                 reg.costo_total = round(float(p.total_aprobado or 0.0) + danos_aprobados, 2)
                 recalcular_estado_pago_registro(reg)
                 # Iniciar una orden pendiente tras aprobar el presupuesto.
@@ -1953,9 +1991,9 @@ class PresupuestoService:
             total_neto = max(0.0, round(suma_aprobada - float(p.descuento or 0.0), 2))
             p.total_aprobado = total_neto
             if reg:
-                from app.modules.taller.repuestos_orden import total_danos_aprobados_orden
+                from app.modules.taller.repuestos_orden import total_adicionales_cobro_orden
                 from app.modules.taller.pagos import recalcular_estado_pago_registro
-                danos_aprobados = total_danos_aprobados_orden(db, reg.id_registro)
+                danos_aprobados = total_adicionales_cobro_orden(db, reg.id_registro)
                 reg.costo_total = round(float(p.total_aprobado or 0.0) + danos_aprobados, 2)
                 recalcular_estado_pago_registro(reg)
                 if reg.estado == EstadoOrden.PENDIENTE or (reg.flujo_integrado and reg.estado == EstadoOrden.FINALIZADA):
@@ -1986,7 +2024,7 @@ class PresupuestoService:
             if reg:
                 from app.modules.inventario.movimientos import liberar_reservas_orden
                 from app.modules.taller.extensiones import notificar_cambio_estado_cliente
-                from app.modules.taller.repuestos_orden import total_danos_aprobados_orden
+                from app.modules.taller.repuestos_orden import total_adicionales_cobro_orden
                 from app.modules.taller.pagos import recalcular_estado_pago_registro
                 actor = db.info.get("actor")
                 # P0-05: Al rechazar presupuesto liberar automáticamente reservas activas de la orden
@@ -1996,7 +2034,7 @@ class PresupuestoService:
                     motivo=f"Presupuesto #{p.numero_presupuesto} rechazado por cliente",
                     actor_id=actor.id_usuario if actor else None,
                 )
-                danos_aprobados = total_danos_aprobados_orden(db, reg.id_registro)
+                danos_aprobados = total_adicionales_cobro_orden(db, reg.id_registro)
                 reg.costo_total = round(float(p.total_aprobado or 0.0) + danos_aprobados, 2)
                 recalcular_estado_pago_registro(reg)
                 # El rechazo pertenece al presupuesto; no implica entregar el vehículo.

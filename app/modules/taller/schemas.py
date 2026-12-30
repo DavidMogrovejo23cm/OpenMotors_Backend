@@ -1,3 +1,4 @@
+from decimal import Decimal
 from typing import Optional, List, Literal
 from pydantic import BaseModel, ConfigDict, Field, AliasChoices, field_validator, model_validator
 
@@ -375,3 +376,12 @@ class RepuestoOrdenCreate(BaseModel):
     id_producto: IntSinBool = Field(gt=0)
     cantidad: IntSinBool = Field(gt=0)
     id_operacion: str = Field(min_length=1, max_length=100)
+
+
+class CargoCobroCreate(BaseModel):
+    """Cargo administrativo de cobro; nunca acredita un pago ni modifica inventario."""
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    descripcion: str = Field(..., min_length=3, max_length=200)
+    monto: Decimal = Field(..., gt=0, max_digits=12, decimal_places=2)
+    id_operacion: str = Field(..., min_length=8, max_length=100)

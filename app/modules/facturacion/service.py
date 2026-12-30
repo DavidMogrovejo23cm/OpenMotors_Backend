@@ -87,8 +87,8 @@ class FacturaService:
                 )
             factura.costo_total = total_detalles
             if reg:
-                from app.modules.taller.repuestos_orden import total_danos_aprobados_orden
-                reg.costo_total = round(total_detalles + total_danos_aprobados_orden(db, reg.id_registro), 2)
+                from app.modules.taller.repuestos_orden import total_adicionales_cobro_orden
+                reg.costo_total = round(total_detalles + total_adicionales_cobro_orden(db, reg.id_registro), 2)
         elif payload.costo_total is not None:
             if float(payload.costo_total) < 0:
                 raise BusinessValidationError("El costo total de la factura no puede ser negativo")
@@ -265,8 +265,8 @@ class DetalleFacturaService:
         db.flush()
         factura.costo_total = round(float(db.query(func.coalesce(func.sum(DetalleFactura.subtotal), 0)).filter_by(id_factura=factura.id_factura).scalar()), 2)
         if reg:
-            from app.modules.taller.repuestos_orden import total_danos_aprobados_orden
-            reg.costo_total = round(float(factura.costo_total or 0.0) + total_danos_aprobados_orden(db, reg.id_registro), 2)
+            from app.modules.taller.repuestos_orden import total_adicionales_cobro_orden
+            reg.costo_total = round(float(factura.costo_total or 0.0) + total_adicionales_cobro_orden(db, reg.id_registro), 2)
         db.commit()
         db.refresh(nuevo)
         return nuevo
@@ -374,8 +374,8 @@ class DetalleFacturaService:
             2,
         )
         if reg:
-            from app.modules.taller.repuestos_orden import total_danos_aprobados_orden
-            reg.costo_total = round(float(factura.costo_total or 0.0) + total_danos_aprobados_orden(db, reg.id_registro), 2)
+            from app.modules.taller.repuestos_orden import total_adicionales_cobro_orden
+            reg.costo_total = round(float(factura.costo_total or 0.0) + total_adicionales_cobro_orden(db, reg.id_registro), 2)
         elif (
             str(factura.origen_venta or "").upper() == "INVENTARIO"
             and str(factura.metodo_pago or "").upper() == "EFECTIVO"
@@ -402,7 +402,7 @@ class NotaDeVentaService:
         return siguiente_numero(db, NotaDeVenta, "numero_nota_venta", "NV")
 
     @staticmethod
-    def preparar_cobro(db: Session, payload: Any) -> Dict[str, Any]:
+    def preparar_cobro(db: Session, payload: Any, *, commit: bool = True) -> Dict[str, Any]:
         """
         Proceso 10: Preparar el cobro desglosando repuestos usados, mano de obra, horas del mecánico y cálculo de ganancia.
         """
@@ -422,6 +422,14 @@ class NotaDeVentaService:
         )
         if nota_existente and nota_existente.estado_pago == "PAGADO" and reg.estado_pago == "PAGADO":
             return nota_existente.to_dict()
+
+        from app.modules.taller.models import CargoCobroOrden
+        cargos = scoped_query(db, CargoCobroOrden).filter_by(id_registro=reg.id_registro).order_by(CargoCobroOrden.id_cargo).all()
+        cargos_cobro = [
+            {"tipo_item": "CARGO_ADICIONAL", "id_producto": None, "descripcion": c.descripcion,
+             "cantidad": 1.0, "precio_unitario": float(c.monto), "subtotal": float(c.monto), "costo_unitario": 0.0}
+            for c in cargos
+        ]
 
         # Datos del cliente y vehículo
         vehiculo = scoped_query(db, Vehiculo).filter(Vehiculo.id_vehiculo == reg.id_vehiculo).first()
@@ -504,6 +512,8 @@ class NotaDeVentaService:
         if (not presupuesto or (not presupuesto.items and not presupuesto_rechazado)) and danos_aprobados:
             if nota_existente:
                 for it_prev in nota_existente.items:
+                    if it_prev.tipo_item == "CARGO_ADICIONAL":
+                        continue
                     if not str(it_prev.descripcion or "").startswith("[Adicional aprobado]: "):
                         subt_prev = round(float(it_prev.subtotal or 0.0), 2)
                         tipo_prev = str(it_prev.tipo_item or "MANO_OBRA").upper()
@@ -565,8 +575,8 @@ class NotaDeVentaService:
         if not items_a_cobrar:
             # El total de la orden ya puede tener descuento. Reutilizar el bruto
             # original evita descontar otra vez en cada preparación/reintento.
-            costo_base = (sum(float(it.subtotal or 0) for it in nota_existente.items)
-                          if nota_existente else float(reg.costo_total or 0.0))
+            costo_base = (sum(float(it.subtotal or 0) for it in nota_existente.items if it.tipo_item != "CARGO_ADICIONAL")
+                          if nota_existente else max(0.0, float(reg.costo_total or 0.0) - sum(float(c.monto) for c in cargos)))
             subtotal_mo = costo_base
             items_a_cobrar.append({
                 "tipo_item": "MANO_OBRA",
@@ -577,6 +587,10 @@ class NotaDeVentaService:
                 "subtotal": costo_base,
                 "costo_unitario": 0.0,
             })
+
+        # Los cargos de cobro permanecen al recalcular, sin contarse dos veces.
+        items_a_cobrar.extend(cargos_cobro)
+        subtotal_mo += sum(it["subtotal"] for it in cargos_cobro)
 
         descuento_presupuesto = 0.0 if presupuesto_rechazado else (presupuesto.descuento if presupuesto else 0.0)
         descuento = float(payload.descuento if payload.descuento is not None else
@@ -639,7 +653,10 @@ class NotaDeVentaService:
             )
             db.add(item_db)
 
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
         db.refresh(nota)
         return nota.to_dict()
 

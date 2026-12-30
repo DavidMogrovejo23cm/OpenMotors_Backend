@@ -164,7 +164,7 @@ class ItemNotaDeVenta(Base):
 
     id_item = Column("id_item", Integer, primary_key=True, index=True, autoincrement=True)
     id_nota_venta = Column("id_nota_venta", Integer, ForeignKey("notas_de_venta.id_nota_venta", ondelete="CASCADE"), nullable=False, index=True)
-    tipo_item = Column("tipo_item", String(20), nullable=False, default="REPUESTO")  # REPUESTO | MANO_OBRA
+    tipo_item = Column("tipo_item", String(20), nullable=False, default="REPUESTO")  # REPUESTO | MANO_OBRA | CARGO_ADICIONAL
     id_producto = Column("id_producto", Integer, ForeignKey("productos.id_producto", ondelete="SET NULL"), nullable=True)
     descripcion = Column("descripcion", String(255), nullable=False)
     cantidad = Column("cantidad", Float, nullable=False, default=1.0)
