@@ -59,3 +59,9 @@ class AsistenciaUpdate(BaseModel):
     minutos_descanso: Optional[IntSinBool] = Field(default=None, ge=0, le=480, validation_alias=AliasChoices("minutos_descanso", "minutosDescanso"))
     horas_trabajadas: Optional[FloatSinBool] = Field(default=None, ge=0.0, le=24.0, allow_inf_nan=False, validation_alias=AliasChoices("horas_trabajadas", "horasTrabajadas"))
     observaciones: Optional[str] = Field(default=None, max_length=500)
+
+
+class MarcacionAsistenciaCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    accion: Literal["ENTRADA", "SALIDA"]

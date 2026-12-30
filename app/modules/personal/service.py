@@ -2,7 +2,7 @@
 import re
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import BusinessValidationError, ConflictError, EntityNotFoundError
@@ -42,8 +42,11 @@ def _parse_date_range(fecha_inicio: Optional[str], fecha_fin: Optional[str]) -> 
     return fi, ff
 
 
-def _asegurar_empleado_taller(db: Session, id_usuario: int) -> Usuario:
-    usuario = db.query(Usuario).filter(Usuario.id_usuario == id_usuario).first()
+def _asegurar_empleado_taller(db: Session, id_usuario: int, *, bloquear: bool = False) -> Usuario:
+    query = db.query(Usuario).filter(Usuario.id_usuario == id_usuario)
+    if bloquear:
+        query = query.with_for_update(of=Usuario)
+    usuario = query.first()
     if not usuario:
         raise EntityNotFoundError("Empleado", id_usuario)
     es_personal = any(
@@ -152,7 +155,7 @@ class PersonalService:
 
     @staticmethod
     def guardar_horarios(db: Session, id_usuario: int, dias: List[Any], actor_id: int) -> List[Dict[str, Any]]:
-        _asegurar_empleado_taller(db, id_usuario)
+        _asegurar_empleado_taller(db, id_usuario, bloquear=True)
         seen_days = set()
         validated_items = []
         for d in dias:
@@ -229,7 +232,7 @@ class PersonalService:
 
     @staticmethod
     def registrar_asistencia(db: Session, payload: Any, actor_id: int) -> Dict[str, Any]:
-        _asegurar_empleado_taller(db, payload.id_usuario)
+        _asegurar_empleado_taller(db, payload.id_usuario, bloquear=True)
         fecha_asist = date.today()
         if payload.fecha:
             try:
@@ -243,12 +246,15 @@ class PersonalService:
             .filter(
                 AsistenciaPersonal.id_usuario == payload.id_usuario,
                 AsistenciaPersonal.fecha == fecha_asist,
-                func.upper(AsistenciaPersonal.turno) == turno_norm,
+                or_(
+                    func.upper(AsistenciaPersonal.turno) == turno_norm,
+                    AsistenciaPersonal.registrado_por == payload.id_usuario,
+                ),
             )
             .first()
         )
         if existente:
-            raise ConflictError("Ya existe un registro de asistencia para este mecánico en la misma fecha y turno")
+            raise ConflictError("Ya existe asistencia para este turno o una marcación propia en esta fecha. Corrige el registro existente.")
 
         horas = PersonalService._calcular_horas_asistencia(
             payload.estado,
@@ -298,6 +304,9 @@ class PersonalService:
         nuevas_horas_manual = payload.horas_trabajadas if payload.horas_trabajadas is not None else (
             None if (nueva_ent and nueva_sal) else reg.horas_trabajadas
         )
+        if nuevo_estado in ("FALTA", "PERMISO", "DESCANSO"):
+            nueva_ent = nueva_sal = None
+            nuevo_desc = 0
 
         horas = PersonalService._calcular_horas_asistencia(
             nuevo_estado, nueva_ent, nueva_sal, nuevo_desc, nuevas_horas_manual

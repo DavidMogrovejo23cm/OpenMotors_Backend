@@ -53,6 +53,7 @@ async def authorize_request(request: Request, db: Session = Depends(get_db)):
         body = {}
     allowed = name in TECH_READ or name in PERSONAL
     allowed |= mechanic and (name in STAFF_READ or name in TECH_WRITE)
+    allowed |= mechanic and name in {"obtener_mi_asistencia", "marcar_mi_asistencia"}
     allowed |= permission("recepcion") and name in RECEPTION
     allowed |= permission("inventario_entradas") and name in INVENTORY_ENTRY
     allowed |= permission("inventario_consumos") and name in INVENTORY_USE

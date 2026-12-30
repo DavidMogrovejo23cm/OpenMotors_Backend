@@ -1,5 +1,5 @@
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
 
 from app.core.authorization import CurrentUser, current_user, require_roles, require_self_or_roles
@@ -9,10 +9,31 @@ from app.modules.personal.schemas import (
     HorariosUsuarioUpdate,
     AsistenciaCreate,
     AsistenciaUpdate,
+    MarcacionAsistenciaCreate,
 )
 from app.modules.personal.service import PersonalService
+from app.modules.personal.marcacion import MarcacionService
 
 personal_router = APIRouter(prefix="/api/personal", tags=["Gestión de Personal"])
+
+
+@personal_router.get("/mi-asistencia")
+def obtener_mi_asistencia(
+    response: Response,
+    db: Session = Depends(get_db),
+    actor: CurrentUser = Depends(require_roles("MECANICO")),
+):
+    response.headers["Cache-Control"] = "no-store"
+    return MarcacionService.estado(db, actor.id_usuario)
+
+
+@personal_router.post("/mi-asistencia")
+def marcar_mi_asistencia(
+    payload: MarcacionAsistenciaCreate,
+    db: Session = Depends(get_db),
+    actor: CurrentUser = Depends(require_roles("MECANICO")),
+):
+    return MarcacionService.marcar(db, actor.id_usuario, payload.accion)
 
 
 @personal_router.get("/perfiles")
