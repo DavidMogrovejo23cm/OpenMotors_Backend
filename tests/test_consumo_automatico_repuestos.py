@@ -120,7 +120,7 @@ def test_aprobar_presupuesto_consume_y_ajusta_stock_automaticamente(api):
         h[2],
         {"id_registro": rid, "paso_inspeccion": True, "observaciones": "Sin fugas", "consumir_repuestos": True},
     )
-    nota = request_ok(client, "POST", "/api/notas-venta/preparar", h[1], {"id_registro": rid, "tarifa_hora_mecanico": 0})
+    nota = request_ok(client, "POST", "/api/notas-venta/preparar", h[1], {"id_registro": rid})
     assert nota["total"] == 110.0
     request_ok(client, "POST", f"/api/registros/{rid}/pagos", h[1], {"monto": 110.0, "metodo_pago": "EFECTIVO", "id_operacion": "pago-auto-1"})
     with Session(engine) as db:
@@ -170,7 +170,7 @@ def test_control_calidad_sincroniza_repuestos_aprobados_pendientes(api):
         assert consumo_neto(db, rid, 1) == 2
 
     # Cobro inmediatamente después NO debe exigir repetir control de calidad
-    nota = request_ok(client, "POST", "/api/notas-venta/preparar", h[1], {"id_registro": rid, "tarifa_hora_mecanico": 0})
+    nota = request_ok(client, "POST", "/api/notas-venta/preparar", h[1], {"id_registro": rid})
     assert nota["total"] == 115.0
 
 

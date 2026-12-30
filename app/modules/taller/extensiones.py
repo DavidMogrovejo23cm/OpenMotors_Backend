@@ -555,6 +555,8 @@ class RecomendacionOrdenService:
         reg = scoped_query(db, Registro).filter(Registro.id_registro == id_registro).first()
         if not reg:
             raise EntityNotFoundError("Registro", id_registro)
+        if reg.estado == EstadoOrden.ENTREGADA:
+            raise BusinessValidationError("No se pueden agregar recomendaciones a una orden ya entregada")
         desc = (payload.descripcion or "").strip()
         if len(desc) < 3:
             raise BusinessValidationError("La descripción de la recomendación es obligatoria")
@@ -575,6 +577,70 @@ class RecomendacionOrdenService:
         db.commit()
         db.refresh(rec)
         return rec.to_dict()
+
+    @staticmethod
+    def actualizar(db: Session, id_registro: int, id_recomendacion: int, payload: Any, actor: Any) -> Dict[str, Any]:
+        actor_id = actor.id_usuario if hasattr(actor, "id_usuario") else actor
+        reg = scoped_query(db, Registro).filter(Registro.id_registro == id_registro).first()
+        if not reg:
+            raise EntityNotFoundError("Registro", id_registro)
+        if reg.estado == EstadoOrden.ENTREGADA:
+            raise BusinessValidationError("No se pueden modificar recomendaciones de una orden ya entregada")
+        rec = (
+            scoped_query(db, RecomendacionOrden)
+            .filter(
+                RecomendacionOrden.id_recomendacion == id_recomendacion,
+                RecomendacionOrden.id_registro == id_registro,
+            )
+            .first()
+        )
+        if not rec:
+            raise EntityNotFoundError("Recomendación", id_recomendacion)
+
+        prioridad = getattr(payload, "prioridad", None)
+        descripcion = getattr(payload, "descripcion", None)
+        if prioridad is not None:
+            rec.prioridad = prioridad
+        if descripcion is not None:
+            desc = descripcion.strip()
+            if len(desc) < 3:
+                raise BusinessValidationError("La descripción de la recomendación es obligatoria")
+            rec.descripcion = desc
+
+        db.flush()
+        registrar_auditoria(
+            db, actor_id, "RECOMENDACION_ACTUALIZADA", "RecomendacionOrden", rec.id_recomendacion,
+            f"Orden #{reg.id_registro} [{rec.prioridad}]: {rec.descripcion[:120]}",
+        )
+        db.commit()
+        db.refresh(rec)
+        return rec.to_dict()
+
+    @staticmethod
+    def eliminar(db: Session, id_registro: int, id_recomendacion: int, actor: Any) -> None:
+        actor_id = actor.id_usuario if hasattr(actor, "id_usuario") else actor
+        reg = scoped_query(db, Registro).filter(Registro.id_registro == id_registro).first()
+        if not reg:
+            raise EntityNotFoundError("Registro", id_registro)
+        if reg.estado == EstadoOrden.ENTREGADA:
+            raise BusinessValidationError("No se pueden eliminar recomendaciones de una orden ya entregada")
+        rec = (
+            scoped_query(db, RecomendacionOrden)
+            .filter(
+                RecomendacionOrden.id_recomendacion == id_recomendacion,
+                RecomendacionOrden.id_registro == id_registro,
+            )
+            .first()
+        )
+        if not rec:
+            raise EntityNotFoundError("Recomendación", id_recomendacion)
+
+        registrar_auditoria(
+            db, actor_id, "RECOMENDACION_ELIMINADA", "RecomendacionOrden", rec.id_recomendacion,
+            f"Orden #{reg.id_registro} [{rec.prioridad}]: eliminada '{rec.descripcion[:120]}'",
+        )
+        db.delete(rec)
+        db.commit()
 
 
 class EnlaceSeguimientoService:

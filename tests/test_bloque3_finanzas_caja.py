@@ -154,3 +154,31 @@ def test_rf36_rf38_deudas_por_cliente_y_resumen_periodo(api):
     # Reporte de notas de venta soporta rango de fechas y rechaza fechas invertidas
     assert client.get("/api/notas-venta/reportes/financiero?fecha_inicio=2026-12-10&fecha_fin=2026-12-01", headers=headers[1]).status_code == 400
     assert client.get(f"/api/notas-venta/reportes/financiero?fecha_inicio=2099-01-01&fecha_fin=2099-01-31", headers=headers[1]).json()["total_notas_cobradas"] == 0
+
+
+def test_rf37_cobro_efectivo_orden_automatico_en_caja_sin_apertura_previa(api):
+    client, headers, _ = api
+
+    res_ini = client.get("/api/caja/resumen", headers=headers[1]).json()
+    assert res_ini["caja_abierta"] is False
+    assert res_ini["saldo_actual"] == 0.0
+
+    pago = client.post(
+        "/api/registros/1/pagos",
+        json={"monto_recibido": 50, "metodo_pago": "EFECTIVO", "id_operacion": "b3-auto-1"},
+        headers=headers[1],
+    )
+    assert pago.status_code == 201, pago.text
+
+    res = client.get("/api/caja/resumen", headers=headers[1]).json()
+    assert res["caja_abierta"] is True
+    assert res["saldo_actual"] == 50.0
+    assert res["ingresos_hoy"] == 50.0
+
+    movs = client.get("/api/caja/movimientos", headers=headers[1]).json()
+    assert any(m["tipo"] == "INGRESO" and m["monto"] == 50.0 and m["referencia"] == "ORD-000001" for m in movs)
+
+    fin = client.get("/api/finanzas/resumen-periodo", headers=headers[1]).json()
+    assert fin["desglose_metodos"]["EFECTIVO"] == 50.0
+    rep = client.get("/api/notas-venta/reportes/financiero", headers=headers[1]).json()
+    assert rep["desglose_metodos"]["EFECTIVO"] == 50.0

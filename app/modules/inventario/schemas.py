@@ -203,6 +203,41 @@ class VentaDirectaRequest(BaseModel):
         validation_alias=AliasChoices("id_operacion", "idOperacion"),
     )
 
+    @field_validator("cliente_nombre")
+    @classmethod
+    def _check_cliente_nombre(cls, v: Optional[str]) -> Optional[str]:
+        if v is None or not v.strip():
+            return None
+        return validar_nombre_persona(v, "cliente_nombre")
+
+    @field_validator("cliente_cedula")
+    @classmethod
+    def _check_cliente_cedula(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        limpio = v.strip()
+        if not limpio:
+            return None
+        if limpio.isdigit():
+            if len(limpio) not in (10, 13):
+                raise ValueError("La cédula ecuatoriana debe tener 10 dígitos (o 13 si es RUC)")
+            if len(set(limpio)) <= 1 and limpio not in ("9999999999", "9999999999999"):
+                raise ValueError("El número de cédula/RUC ingresado no es válido")
+            return limpio
+        return validar_cedula_ruc_ecuador(limpio, permitir_consumidor_final=True)
+
+    @field_validator("cliente_telefono")
+    @classmethod
+    def _check_cliente_telefono(cls, v: Optional[str]) -> Optional[str]:
+        return validar_celular_ecuador(v, permitir_fijo=True)
+
+    @field_validator("cliente_correo")
+    @classmethod
+    def _check_cliente_correo(cls, v: Optional[str]) -> Optional[str]:
+        if v is None or not v.strip():
+            return None
+        return validar_correo_estricto(v)
+
     @field_validator("metodo_pago")
     @classmethod
     def _metodo_pago_valido(cls, v: Optional[str]) -> Optional[str]:
@@ -287,7 +322,7 @@ class EscaneoEntradaRequest(BaseModel):
     nombre: Optional[str] = None
     marca: Optional[str] = "Genérico"
     unidad_medida: Optional[str] = Field(default="UNIDAD", validation_alias=AliasChoices("unidad_medida", "unidadMedida"))
-    id_categoria: Optional[IntSinBool] = Field(default=None, validation_alias=AliasChoices("id_categoria", "idCategoria"))
+    id_categoria: Optional[IntSinBool] = Field(default=None, ge=1, validation_alias=AliasChoices("id_categoria", "idCategoria"))
     stock_minimo: Optional[IntSinBool] = Field(default=2, ge=0, validation_alias=AliasChoices("stock_minimo", "stockMinimo"))
     duracion_estimada_km: Optional[IntSinBool] = Field(default=None, ge=0, validation_alias=AliasChoices("duracion_estimada_km", "duracionEstimadaKm"))
 

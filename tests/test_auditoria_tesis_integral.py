@@ -551,7 +551,7 @@ def test_flujo_integrado_13_pasos_completo_y_respaldo_aislado(entorno, tmp_path)
 
     # 12. Preparar cobro y confirmar pago con idempotencia + caja abierta
     assert c.post("/api/caja/apertura", json={"monto_inicial": 100.0}, headers=h_admin).status_code == 201
-    r_prep = c.post("/api/notas-venta/preparar", json={"id_registro": id_reg, "descuento": 0.0, "tarifa_hora_mecanico": 0.0}, headers=h_admin)
+    r_prep = c.post("/api/notas-venta/preparar", json={"id_registro": id_reg, "descuento": 0.0}, headers=h_admin)
     assert r_prep.status_code == 201, r_prep.text
     nv = r_prep.json()
     total_nv = nv["total"]

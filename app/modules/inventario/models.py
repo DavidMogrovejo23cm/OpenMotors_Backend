@@ -101,9 +101,15 @@ class Producto(Base):
         from sqlalchemy.orm import object_session
         session = object_session(self)
         actor = session.info.get("actor") if session else None
-        if actor and not actor.roles.intersection({"ADMIN", "MECANICO"}):
-            for key in ("costo", "stock", "stock_minimo", "stock_reservado", "stock_disponible", "sin_stock", "alerta_stock_minimo", "ubicacion_bodega", "proveedor", "codigo_proveedor", "codigo_distribuidor"):
-                data.pop(key, None)
+        if actor:
+            es_admin = "ADMIN" in actor.roles
+            puede_ver_costos = es_admin or ("inventario_entradas" in actor.permisos)
+            if not actor.roles.intersection({"ADMIN", "MECANICO"}):
+                for key in ("costo", "stock", "stock_minimo", "stock_reservado", "stock_disponible", "sin_stock", "alerta_stock_minimo", "ubicacion_bodega", "proveedor", "codigo_proveedor", "codigo_distribuidor"):
+                    data.pop(key, None)
+            elif not puede_ver_costos:
+                for key in ("costo", "proveedor"):
+                    data.pop(key, None)
         return data
 
 
@@ -136,7 +142,7 @@ class MovimientoKardex(Base):
     usuario = relationship("Usuario", lazy="joined")
 
     def to_dict(self) -> dict:
-        return {
+        data = {
             "id_movimiento": self.id_movimiento,
             "id_producto": self.id_producto,
             "producto_nombre": self.producto.nombre if self.producto else None,
@@ -159,6 +165,13 @@ class MovimientoKardex(Base):
             "motivo": self.motivo,
             "fecha": self.fecha.isoformat() if self.fecha else datetime.now().isoformat(),
         }
+        from sqlalchemy.orm import object_session
+        session = object_session(self)
+        actor = session.info.get("actor") if session else None
+        if actor and "ADMIN" not in actor.roles and "inventario_entradas" not in actor.permisos:
+            data.pop("costo_unitario", None)
+            data.pop("proveedor", None)
+        return data
 
 
 class ContactoProveedor(Base):

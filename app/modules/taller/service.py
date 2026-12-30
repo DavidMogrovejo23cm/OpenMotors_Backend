@@ -1,7 +1,8 @@
 from app.core.access_scope import scoped_query
 import logging
+import re
 from datetime import date, datetime
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Tuple
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 
@@ -81,6 +82,56 @@ class TipoService:
 
 class RegistroService:
     @staticmethod
+    def _validar_fecha_iso_estricta(val: Optional[str], campo: str) -> Optional[date]:
+        if val is None:
+            return None
+        limpio = str(val).strip()
+        if not limpio:
+            return None
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", limpio):
+            raise BusinessValidationError(f"La {campo} debe tener formato AAAA-MM-DD")
+        try:
+            return date.fromisoformat(limpio)
+        except ValueError:
+            raise BusinessValidationError(f"La {campo} debe tener formato AAAA-MM-DD")
+
+    @staticmethod
+    def _validar_filtros_listado(
+        estado: Optional[int] = None,
+        fecha_inicio: Optional[str] = None,
+        fecha_fin: Optional[str] = None,
+    ) -> Tuple[Optional[int], Optional[date], Optional[date]]:
+        if estado is not None:
+            if isinstance(estado, bool) or estado not in (0, 1, 2, 3):
+                raise BusinessValidationError("Estado de trabajo inválido")
+        fi = RegistroService._validar_fecha_iso_estricta(fecha_inicio, "fecha_inicio")
+        ff = RegistroService._validar_fecha_iso_estricta(fecha_fin, "fecha_fin")
+        if fi and ff and fi > ff:
+            raise BusinessValidationError("La fecha de inicio no puede ser mayor que la fecha final")
+        return estado, fi, ff
+
+    @staticmethod
+    def _anexar_observacion(actual: Optional[str], aviso: str, limite: int = 1000) -> str:
+        aviso_limpio = (aviso or "").strip(" |")
+        base = (actual or "").strip(" |")
+        if not aviso_limpio:
+            return base[:limite]
+        if not base:
+            return aviso_limpio[:limite]
+        segmentos = [seg.strip() for seg in base.split(" | ") if seg.strip()]
+        if aviso_limpio in segmentos:
+            return base[:limite]
+        combinado = f"{base} | {aviso_limpio}"
+        if len(combinado) <= limite:
+            return combinado
+        if len(aviso_limpio) >= limite:
+            return aviso_limpio[:limite]
+        espacio_base = limite - len(aviso_limpio) - 3
+        if espacio_base <= 6:
+            return aviso_limpio[:limite]
+        return f"{base[:espacio_base - 3].rstrip()}... | {aviso_limpio}"
+
+    @staticmethod
     def _parse_date(val: Optional[str]) -> date:
         if not val:
             return date.today()
@@ -119,7 +170,8 @@ class RegistroService:
         if reg.id_factura:
             factura = reg.factura or scoped_query(db, Factura).filter(Factura.id_factura == reg.id_factura).first()
             if factura and factura.costo_total is not None and factura.costo_total > 0:
-                costo_final = float(factura.costo_total)
+                from app.modules.taller.repuestos_orden import total_danos_aprobados_orden
+                costo_final = round(float(factura.costo_total) + total_danos_aprobados_orden(db, reg.id_registro), 2)
             dets = (
                 scoped_query(db, DetalleFactura)
                 .filter(DetalleFactura.id_factura == reg.id_factura)
@@ -307,6 +359,19 @@ class RegistroService:
                 {"id_pago": p.id_pago, "monto": float(p.monto), "metodo": p.metodo, "fecha": p.fecha.isoformat()}
             )
 
+        danos_por_reg: Dict[int, float] = {}
+        reg_ids_con_fac = [r.id_registro for r in regs if r.id_factura and r.id_registro not in notas_por_reg]
+        if reg_ids_con_fac:
+            for d in (
+                scoped_query(db, DanoAdicional)
+                .filter(DanoAdicional.id_registro.in_(reg_ids_con_fac), DanoAdicional.estado == "APROBADO")
+                .all()
+            ):
+                danos_por_reg[d.id_registro] = round(
+                    danos_por_reg.get(d.id_registro, 0.0) + float(d.costo_estimado or 0.0),
+                    2,
+                )
+
         out: List[Dict[str, Any]] = []
         for reg in regs:
             vehiculo = reg.vehiculo
@@ -318,7 +383,10 @@ class RegistroService:
 
             if reg.id_factura:
                 if reg.factura and reg.factura.costo_total is not None and reg.factura.costo_total > 0:
-                    costo_final = float(reg.factura.costo_total)
+                    costo_final = round(
+                        float(reg.factura.costo_total) + danos_por_reg.get(reg.id_registro, 0.0),
+                        2,
+                    )
                 detalles_dto = detalles_por_fac.get(reg.id_factura, [])
 
             nota = notas_por_reg.get(reg.id_registro)
@@ -397,13 +465,16 @@ class RegistroService:
         limit: Optional[int] = None,
         incluir_imagen: bool = True,
     ) -> List[Dict[str, Any]]:
+        estado_val, fi, ff = RegistroService._validar_filtros_listado(
+            estado=estado, fecha_inicio=fecha_inicio, fecha_fin=fecha_fin
+        )
         query = scoped_query(db, Registro)
-        if estado is not None:
-            query = query.filter(Registro.estado == estado)
-        if fecha_inicio:
-            query = query.filter(Registro.fecha >= RegistroService._parse_date(fecha_inicio))
-        if fecha_fin:
-            query = query.filter(Registro.fecha <= RegistroService._parse_date(fecha_fin))
+        if estado_val is not None:
+            query = query.filter(Registro.estado == estado_val)
+        if fi is not None:
+            query = query.filter(Registro.fecha >= fi)
+        if ff is not None:
+            query = query.filter(Registro.fecha <= ff)
         query = query.order_by(Registro.id_registro.desc())
         if offset and offset > 0:
             query = query.offset(offset)
@@ -420,13 +491,16 @@ class RegistroService:
         fecha_inicio: Optional[str] = None,
         fecha_fin: Optional[str] = None,
     ) -> int:
+        estado_val, fi, ff = RegistroService._validar_filtros_listado(
+            estado=estado, fecha_inicio=fecha_inicio, fecha_fin=fecha_fin
+        )
         query = scoped_query(db, Registro)
-        if estado is not None:
-            query = query.filter(Registro.estado == estado)
-        if fecha_inicio:
-            query = query.filter(Registro.fecha >= RegistroService._parse_date(fecha_inicio))
-        if fecha_fin:
-            query = query.filter(Registro.fecha <= RegistroService._parse_date(fecha_fin))
+        if estado_val is not None:
+            query = query.filter(Registro.estado == estado_val)
+        if fi is not None:
+            query = query.filter(Registro.fecha >= fi)
+        if ff is not None:
+            query = query.filter(Registro.fecha <= ff)
         return int(query.count())
 
     @staticmethod
@@ -504,34 +578,70 @@ class RegistroService:
 
     @staticmethod
     def asociar_factura(db: Session, id_registro: int, id_factura: int) -> Dict[str, Any]:
-        reg = scoped_query(db, Registro).filter(Registro.id_registro == id_registro).first()
-        if not reg:
-            raise EntityNotFoundError("Registro", id_registro)
+        from app.modules.inventario.models import MovimientoKardex, ReservaRepuesto
+        from app.modules.inventario.movimientos import OperacionInventario, bloquear_orden
+
+        reg = bloquear_orden(db, id_registro)
         factura = scoped_query(db, Factura).filter(Factura.id_factura == id_factura).first()
         if not factura:
             raise EntityNotFoundError("Factura", id_factura)
 
+        if reg.estado == EstadoOrden.ENTREGADA:
+            raise BusinessValidationError("No se puede asociar un comprobante a una orden ya entregada")
         if float(reg.monto_pagado or 0) > 0:
             raise BusinessValidationError("No se puede reemplazar el comprobante de una orden con pagos")
         if db.query(Registro).filter(Registro.id_factura == id_factura, Registro.id_registro != id_registro).first():
             raise BusinessValidationError("El comprobante ya pertenece a otra orden")
-        from app.modules.inventario.movimientos import OperacionInventario
-        from app.modules.inventario.models import MovimientoKardex
+        if str(factura.origen_venta or "").strip().upper() == "INVENTARIO":
+            raise BusinessValidationError("No se puede asociar una factura de venta directa de inventario a una orden de taller")
+
+        if reg.flujo_integrado:
+            tiene_presupuesto = (
+                db.query(Presupuesto.id_presupuesto)
+                .filter(Presupuesto.id_registro == id_registro, Presupuesto.estado != "RECHAZADO")
+                .first()
+                is not None
+            )
+            tiene_reservas = (
+                db.query(ReservaRepuesto.id_reserva)
+                .filter(
+                    ReservaRepuesto.id_registro == id_registro,
+                    ReservaRepuesto.estado.in_(("RESERVADO", "RETIRADO")),
+                )
+                .first()
+                is not None
+            )
+            tiene_kardex = (
+                db.query(MovimientoKardex.id_movimiento)
+                .filter(MovimientoKardex.id_registro == id_registro)
+                .first()
+                is not None
+            )
+            if tiene_presupuesto or tiene_reservas or tiene_kardex:
+                raise BusinessValidationError(
+                    "La orden con flujo integrado ya tiene presupuesto, reservas o movimientos de inventario asociados"
+                )
+
         for detail in db.query(DetalleFactura).filter_by(id_factura=id_factura).all():
             operation = db.get(OperacionInventario, f"detalle:{detail.id_detalle}")
             if operation and operation.resultado.get("id_movimiento"):
                 mov = db.get(MovimientoKardex, operation.resultado["id_movimiento"])
-                if mov: mov.id_registro = id_registro
+                if mov and mov.id_registro != id_registro:
+                    raise BusinessValidationError(
+                        "La factura contiene movimientos de inventario de otro contexto y no puede reasignarse a esta orden"
+                    )
+
         reg.id_factura = id_factura
         if factura.costo_total and factura.costo_total > 0:
-            reg.costo_total = factura.costo_total
+            from app.modules.taller.repuestos_orden import total_danos_aprobados_orden
+            reg.costo_total = round(float(factura.costo_total) + total_danos_aprobados_orden(db, id_registro), 2)
         db.commit()
         db.refresh(reg)
         return RegistroService.construir_listado_dto(db, reg)
 
     @staticmethod
     def cambiar_estado(db: Session, id_registro: int, nuevo_estado: int) -> Dict[str, Any]:
-        reg = scoped_query(db, Registro).filter(Registro.id_registro == id_registro).first()
+        reg = scoped_query(db, Registro).filter(Registro.id_registro == id_registro).with_for_update(of=Registro).first()
         if not reg:
             raise EntityNotFoundError("Registro", id_registro)
 
@@ -575,6 +685,12 @@ class RegistroService:
                 raise BusinessValidationError(
                     f"Hay trabajos pendientes o en proceso ('{pendiente_trabajo.titulo}'); complételos o cancélelos antes de finalizar"
                 )
+        if nuevo_estado == EstadoOrden.ENTREGADA:
+            costo_efectivo = float(reg.costo_total or 0.0)
+            if costo_efectivo <= 0:
+                costo_efectivo = float(RegistroService.construir_listado_dto(db, reg).get("costo_total") or 0.0)
+            if costo_efectivo > 0 and reg.estado_pago != EstadoPago.PAGADO:
+                raise BusinessValidationError("No se puede entregar una orden con saldo pendiente")
         estado_anterior = reg.estado
         aplicar_estado(reg, nuevo_estado)
         if estado_anterior != reg.estado:
@@ -623,11 +739,16 @@ class RegistroService:
         """P0-04: Actualiza los ítems de factura de una orden sin pagos registrados, sincronizando stock y totales en servidor."""
         from decimal import Decimal, ROUND_HALF_UP
         from app.modules.inventario.models import Producto, ReservaRepuesto
-        from app.modules.inventario.movimientos import asegurar_consumo, bloquear_producto, consumo_neto, devoluciones_orden, mover
+        from app.modules.inventario.movimientos import (
+            asegurar_consumo,
+            bloquear_orden,
+            bloquear_productos_ordenados,
+            consumo_neto,
+            devoluciones_orden,
+            mover,
+        )
 
-        reg = scoped_query(db, Registro).filter(Registro.id_registro == id_registro).first()
-        if not reg:
-            raise EntityNotFoundError("Registro", id_registro)
+        reg = bloquear_orden(db, id_registro)
         if reg.estado == EstadoOrden.ENTREGADA:
             raise BusinessValidationError("La orden ya fue entregada; no se pueden modificar sus detalles")
         if float(reg.monto_pagado or 0.0) > 0:
@@ -684,6 +805,8 @@ class RegistroService:
                 prod = db.query(Producto).filter(Producto.id_producto == item.id_producto).first()
                 if not prod:
                     raise EntityNotFoundError("Producto", item.id_producto)
+                if prod.activo is False and cant > 0 and item.id_producto not in productos_previos:
+                    raise BusinessValidationError(f"El producto '{prod.nombre}' está desactivado y no puede agregarse")
                 nuevos_productos[item.id_producto] = nuevos_productos.get(item.id_producto, 0) + cant
             sub = (Decimal(cant) * pu).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             total_fac += sub
@@ -699,8 +822,9 @@ class RegistroService:
             )
         db.flush()
 
-        # Sincronizar inventario en orden determinístico por id_producto
+        # Sincronizar inventario en orden determinístico por id_producto (locks ordenados antes del ciclo)
         todos_ids = sorted(productos_previos | set(nuevos_productos.keys()))
+        productos_map = bloquear_productos_ordenados(db, todos_ids) if todos_ids else {}
         for pid in todos_ids:
             req_cant = nuevos_productos.get(pid, 0)
             retirado = int(
@@ -721,7 +845,7 @@ class RegistroService:
             elif objetivo < actual:
                 mover(
                     db,
-                    bloquear_producto(db, pid),
+                    productos_map[pid],
                     actual - objetivo,
                     "ANULACION_DETALLE_ORDEN",
                     actor_id,
@@ -731,8 +855,9 @@ class RegistroService:
 
         if total_fac < Decimal("0.00"):
             raise BusinessValidationError("Los descuentos no pueden superar el subtotal de la orden")
+        from app.modules.taller.repuestos_orden import total_danos_aprobados_orden
         fac.costo_total = float(total_fac)
-        reg.costo_total = fac.costo_total
+        reg.costo_total = round(float(fac.costo_total) + total_danos_aprobados_orden(db, reg.id_registro), 2)
         if payload.observaciones is not None:
             reg.observaciones = payload.observaciones
         db.commit()
@@ -1475,7 +1600,11 @@ class PresupuestoService:
         presupuesto.total_aprobado = presupuesto.total_presupuestado if aprobar_directo else 0.0
 
         if aprobar_directo and reg:
-            reg.costo_total = presupuesto.total_aprobado
+            from app.modules.taller.repuestos_orden import total_danos_aprobados_orden
+            from app.modules.taller.pagos import recalcular_estado_pago_registro
+            danos_aprobados = total_danos_aprobados_orden(db, reg.id_registro)
+            reg.costo_total = round(float(presupuesto.total_aprobado or 0.0) + danos_aprobados, 2)
+            recalcular_estado_pago_registro(reg)
             if reg.estado == EstadoOrden.PENDIENTE or (reg.flujo_integrado and reg.estado == EstadoOrden.FINALIZADA):
                 aplicar_estado(reg, EstadoOrden.EN_PROCESO)
             if bool(getattr(payload, "consumir_repuestos", False)):
@@ -1568,6 +1697,7 @@ class PresupuestoService:
                         )
 
             # Si había reservas activas (aún no retiradas) cuyo total excede la nueva cantidad, liberar el excedente
+            from app.modules.inventario.movimientos import bloquear_productos_ordenados
             reservas_activas = (
                 scoped_query(db, ReservaRepuesto)
                 .filter(
@@ -1575,11 +1705,17 @@ class PresupuestoService:
                     ReservaRepuesto.estado == "RESERVADO",
                 )
                 .order_by(ReservaRepuesto.id_reserva.desc())
+                .with_for_update(of=ReservaRepuesto)
                 .all()
             )
             reservado_por_prod: Dict[int, List[ReservaRepuesto]] = {}
             for res in reservas_activas:
                 reservado_por_prod.setdefault(res.id_producto, []).append(res)
+
+            pids_bloquear = sorted(set(reservado_por_prod.keys()) | productos_candidatos)
+            productos_bloqueados = bloquear_productos_ordenados(db, pids_bloquear) if pids_bloquear else {}
+            ahora_lib = datetime.now()
+            motivo_lib = f"Ajuste de presupuesto #{p.numero_presupuesto} en orden #{reg.id_registro}"[:255]
 
             for pid, res_list in reservado_por_prod.items():
                 cupo_nuevo = nuevos_por_prod.get(pid, 0) + danos_aprobados_prod.get(pid, 0)
@@ -1588,18 +1724,21 @@ class PresupuestoService:
                 total_reservado = sum(int(r.cantidad or 0) for r in res_list)
                 exceso = total_reservado - max_reservable
                 if exceso > 0:
-                    prod = db.query(Producto).filter(Producto.id_producto == pid).first()
+                    prod = productos_bloqueados.get(pid)
                     for res in res_list:
                         if exceso <= 0:
                             break
                         cant_res = int(res.cantidad or 0)
                         if cant_res <= exceso:
                             res.estado = "LIBERADO"
+                            res.fecha_liberacion = ahora_lib
+                            res.motivo_liberacion = motivo_lib
                             if prod:
                                 prod.stock_reservado = max(0, int(prod.stock_reservado or 0) - cant_res)
                             exceso -= cant_res
                         else:
                             res.cantidad = cant_res - exceso
+                            res.motivo_liberacion = motivo_lib
                             if prod:
                                 prod.stock_reservado = max(0, int(prod.stock_reservado or 0) - exceso)
                             exceso = 0
@@ -1643,13 +1782,25 @@ class PresupuestoService:
         )
 
         if queda_aprobado:
-            p.estado = "APROBADO_TOTAL"
+            from app.modules.taller.repuestos_orden import total_danos_aprobados_orden
             if not p.fecha_respuesta:
                 p.fecha_respuesta = datetime.now()
-            for item in p.items:
-                item.estado_aprobacion = "APROBADO"
-            p.total_aprobado = p.total_presupuestado
-            reg.costo_total = p.total_aprobado
+            if payload.items is None and p.estado == "APROBADO_PARCIAL" and not aprobar_directo:
+                aprobados_sub = sum(
+                    float(item.subtotal or 0.0)
+                    for item in p.items
+                    if item.estado_aprobacion == "APROBADO"
+                )
+                p.total_aprobado = max(0.0, round(aprobados_sub - float(p.descuento or 0.0), 2))
+            else:
+                p.estado = "APROBADO_TOTAL"
+                for item in p.items:
+                    item.estado_aprobacion = "APROBADO"
+                p.total_aprobado = p.total_presupuestado
+            danos_aprobados = total_danos_aprobados_orden(db, reg.id_registro)
+            reg.costo_total = round(float(p.total_aprobado or 0.0) + danos_aprobados, 2)
+            from app.modules.taller.pagos import recalcular_estado_pago_registro
+            recalcular_estado_pago_registro(reg)
             if reg.estado == EstadoOrden.PENDIENTE:
                 aplicar_estado(reg, EstadoOrden.EN_PROCESO)
             elif reg.estado == EstadoOrden.FINALIZADA:
@@ -1763,7 +1914,7 @@ class PresupuestoService:
                 f"Decisión inválida: '{decision}'. Debe ser 'APROBADO_TOTAL', 'APROBADO_PARCIAL' o 'RECHAZADO'."
             )
 
-        reg = scoped_query(db, Registro).filter(Registro.id_registro == p.id_registro).first()
+        reg = scoped_query(db, Registro).filter(Registro.id_registro == p.id_registro).with_for_update(of=Registro).first()
         if reg and reg.flujo_integrado and p.estado != "ENVIADO":
             raise BusinessValidationError("Envíe el presupuesto al cliente antes de registrar su respuesta")
         ahora = datetime.now()
@@ -1776,7 +1927,11 @@ class PresupuestoService:
                 item.estado_aprobacion = "APROBADO"
             p.total_aprobado = p.total_presupuestado
             if reg:
-                reg.costo_total = p.total_aprobado
+                from app.modules.taller.repuestos_orden import total_danos_aprobados_orden
+                from app.modules.taller.pagos import recalcular_estado_pago_registro
+                danos_aprobados = total_danos_aprobados_orden(db, reg.id_registro)
+                reg.costo_total = round(float(p.total_aprobado or 0.0) + danos_aprobados, 2)
+                recalcular_estado_pago_registro(reg)
                 # Iniciar una orden pendiente tras aprobar el presupuesto.
                 if reg.estado == EstadoOrden.PENDIENTE or (reg.flujo_integrado and reg.estado == EstadoOrden.FINALIZADA):
                     aplicar_estado(reg, EstadoOrden.EN_PROCESO)
@@ -1812,7 +1967,11 @@ class PresupuestoService:
             total_neto = max(0.0, round(suma_aprobada - float(p.descuento or 0.0), 2))
             p.total_aprobado = total_neto
             if reg:
-                reg.costo_total = p.total_aprobado
+                from app.modules.taller.repuestos_orden import total_danos_aprobados_orden
+                from app.modules.taller.pagos import recalcular_estado_pago_registro
+                danos_aprobados = total_danos_aprobados_orden(db, reg.id_registro)
+                reg.costo_total = round(float(p.total_aprobado or 0.0) + danos_aprobados, 2)
+                recalcular_estado_pago_registro(reg)
                 if reg.estado == EstadoOrden.PENDIENTE or (reg.flujo_integrado and reg.estado == EstadoOrden.FINALIZADA):
                     aplicar_estado(reg, EstadoOrden.EN_PROCESO)
                 if bool(getattr(payload, "consumir_repuestos", False)):
@@ -1841,6 +2000,8 @@ class PresupuestoService:
             if reg:
                 from app.modules.inventario.movimientos import liberar_reservas_orden
                 from app.modules.taller.extensiones import notificar_cambio_estado_cliente
+                from app.modules.taller.repuestos_orden import total_danos_aprobados_orden
+                from app.modules.taller.pagos import recalcular_estado_pago_registro
                 actor = db.info.get("actor")
                 # P0-05: Al rechazar presupuesto liberar automáticamente reservas activas de la orden
                 liberar_reservas_orden(
@@ -1849,10 +2010,14 @@ class PresupuestoService:
                     motivo=f"Presupuesto #{p.numero_presupuesto} rechazado por cliente",
                     actor_id=actor.id_usuario if actor else None,
                 )
-                reg.costo_total = p.total_aprobado
+                danos_aprobados = total_danos_aprobados_orden(db, reg.id_registro)
+                reg.costo_total = round(float(p.total_aprobado or 0.0) + danos_aprobados, 2)
+                recalcular_estado_pago_registro(reg)
                 # El rechazo pertenece al presupuesto; no implica entregar el vehículo.
                 # La decisión RECHAZADO permanece en el presupuesto.
-                reg.observaciones = ((reg.observaciones or "") + " | Presupuesto rechazado").strip(" |")
+                reg.observaciones = RegistroService._anexar_observacion(
+                    reg.observaciones, "Presupuesto rechazado"
+                )
                 if reg.flujo_integrado:
                     prev_estado = reg.estado
                     aplicar_estado(reg, EstadoOrden.FINALIZADA)
@@ -1878,6 +2043,8 @@ class ReparacionService:
         reg = scoped_query(db, Registro).filter(Registro.id_registro == payload.id_registro).first()
         if not reg:
             raise EntityNotFoundError("Registro de taller", payload.id_registro)
+        if reg.estado == EstadoOrden.ENTREGADA:
+            raise BusinessValidationError("No se pueden registrar avances en bitácora de una orden ya entregada")
 
         from app.modules.taller.flujo import validar_etapa
         # Permite anotar avances de trabajo desde que exista recepción completa y diagnóstico,
@@ -2028,6 +2195,8 @@ class ReparacionService:
         reg = scoped_query(db, Registro).filter(Registro.id_registro == payload.id_registro).first()
         if not reg:
             raise EntityNotFoundError("Registro de taller", payload.id_registro)
+        if reg.estado == EstadoOrden.ENTREGADA:
+            raise BusinessValidationError("No se pueden reportar daños adicionales en una orden ya entregada")
 
         from app.modules.taller.flujo import validar_etapa
         # Permite anotar avances de trabajo desde que exista recepción completa y diagnóstico,
@@ -2073,14 +2242,79 @@ class ReparacionService:
         if not dano:
             raise EntityNotFoundError("Daño adicional", id_dano)
 
+        reg = (
+            scoped_query(db, Registro)
+            .filter(Registro.id_registro == dano.id_registro)
+            .with_for_update(of=Registro)
+            .first()
+        )
+        dano = (
+            scoped_query(db, DanoAdicional)
+            .filter(DanoAdicional.id_dano == id_dano)
+            .with_for_update(of=DanoAdicional)
+            .first()
+        )
+        if reg and reg.estado == EstadoOrden.ENTREGADA:
+            raise BusinessValidationError("No se puede responder un daño adicional de una orden ya entregada")
+        if str(dano.estado or "").upper() != "PENDIENTE":
+            raise BusinessValidationError(f"El daño adicional ya fue respondido ({dano.estado})")
+
         aprobado = bool(payload.aprobado)
         dano.estado = "APROBADO" if aprobado else "RECHAZADO"
         dano.fecha_respuesta = datetime.now()
         dano.observaciones_cliente = payload.observaciones_cliente
 
-        reg = scoped_query(db, Registro).filter(Registro.id_registro == dano.id_registro).first()
-        if reg and aprobado and dano.costo_estimado > 0:
-            reg.costo_total = round(float(reg.costo_total or 0.0) + dano.costo_estimado, 2)
+        if reg and aprobado and float(dano.costo_estimado or 0.0) > 0:
+            from app.modules.taller.pagos import recalcular_estado_pago_registro
+            from app.modules.facturacion.models import ItemNotaDeVenta
+            from app.modules.inventario.models import Producto
+
+            costo_dano = round(float(dano.costo_estimado or 0.0), 2)
+            reg.costo_total = round(float(reg.costo_total or 0.0) + costo_dano, 2)
+            recalcular_estado_pago_registro(reg)
+
+            nota = (
+                scoped_query(db, NotaDeVenta)
+                .filter(NotaDeVenta.id_registro == reg.id_registro)
+                .order_by(NotaDeVenta.id_nota_venta.desc())
+                .with_for_update(of=NotaDeVenta)
+                .first()
+            )
+            if nota:
+                costo_u = 0.0
+                if dano.id_producto:
+                    prod = db.query(Producto).filter(Producto.id_producto == dano.id_producto).first()
+                    if prod:
+                        costo_u = float(prod.costo or 0.0)
+                        nota.costo_repuestos_taller = round(float(nota.costo_repuestos_taller or 0.0) + costo_u, 2)
+                    nota.subtotal_repuestos = round(float(nota.subtotal_repuestos or 0.0) + costo_dano, 2)
+                    tipo_it = "REPUESTO"
+                else:
+                    nota.subtotal_mano_obra = round(float(nota.subtotal_mano_obra or 0.0) + costo_dano, 2)
+                    tipo_it = "MANO_OBRA"
+
+                db.add(
+                    ItemNotaDeVenta(
+                        id_nota_venta=nota.id_nota_venta,
+                        tipo_item=tipo_it,
+                        id_producto=dano.id_producto,
+                        descripcion=f"[Adicional aprobado]: {dano.descripcion}",
+                        cantidad=1.0,
+                        precio_unitario=costo_dano,
+                        subtotal=costo_dano,
+                        costo_unitario=costo_u,
+                    )
+                )
+                nota.total = round(float(nota.total or 0.0) + costo_dano, 2)
+                nota.ganancia_neta_taller = round(
+                    float(nota.total or 0.0)
+                    - float(nota.costo_repuestos_taller or 0.0)
+                    - float(nota.pago_mecanico or 0.0),
+                    2,
+                )
+                nota.estado_pago = reg.estado_pago
+                if nota.estado_pago != "PAGADO":
+                    nota.fecha_pago = None
 
         from app.modules.sistema.auditoria import registrar_auditoria
         actor = db.info.get("actor")
@@ -2115,6 +2349,8 @@ class ReparacionService:
             "mensaje": f"Daño adicional {'APROBADO' if aprobado else 'RECHAZADO'} por el cliente.",
             "dano": dano.to_dict(),
             "costo_total_actualizado": reg.costo_total if reg else None,
+            "estado_pago": reg.estado_pago if reg else None,
+            "saldo_pendiente": round(max(0.0, float(reg.costo_total or 0.0) - float(reg.monto_pagado or 0.0)), 2) if reg else None,
         }
 
     @staticmethod
@@ -2137,6 +2373,8 @@ class ReparacionService:
         reg = scoped_query(db, Registro).filter(Registro.id_registro == payload.id_registro).first()
         if not reg:
             raise EntityNotFoundError("Registro de taller", payload.id_registro)
+        if reg.estado == EstadoOrden.ENTREGADA:
+            raise BusinessValidationError("No se puede registrar control de calidad en una orden ya entregada")
 
         from app.modules.taller.flujo import validar_etapa
         if bool(getattr(payload, "consumir_repuestos", False)):
@@ -2212,10 +2450,9 @@ class ReparacionService:
             # Proceso 8.1: Devolver al mecánico sin costo extra (Garantía interna de taller)
             aplicar_estado(reg, EstadoOrden.EN_PROCESO)
             motivo = payload.motivo_devolucion or "No superó la prueba de calidad"
-            if reg.observaciones:
-                reg.observaciones = f"{reg.observaciones} | [Control Calidad - Reproceso sin costo]: {motivo}"
-            else:
-                reg.observaciones = f"[Control Calidad - Reproceso sin costo]: {motivo}"
+            reg.observaciones = RegistroService._anexar_observacion(
+                reg.observaciones, f"[Control Calidad - Reproceso sin costo]: {motivo}"
+            )
             mensaje = f"Control de calidad no superado. Vehículo devuelto al mecánico responsable para corrección sin costo extra: {motivo}"
         from app.modules.taller.extensiones import notificar_cambio_estado_cliente
         notificar_cambio_estado_cliente(db, reg, prev_estado, reg.estado)

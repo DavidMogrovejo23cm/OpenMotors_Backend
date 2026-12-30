@@ -642,7 +642,7 @@ def test_flujo_completo_orden_descuentos_finanzas_caja_y_seguimiento_publico(env
     assert client.get(f"/api/registros/{oid}", headers=headers["admin"]).json()["estado"] == 2
 
     # 7. Preparar liquidación + Cobrar -> refleja en Finanzas y permite Entrega
-    prep = client.post("/api/notas-venta/preparar", headers=headers["admin"], json={"id_registro": oid, "tarifa_hora_mecanico": 10.0})
+    prep = client.post("/api/notas-venta/preparar", headers=headers["admin"], json={"id_registro": oid})
     assert prep.status_code in (200, 201), prep.text
     orden_actual = client.get(f"/api/registros/{oid}", headers=headers["admin"]).json()
     total_orden = orden_actual["costo_total"]

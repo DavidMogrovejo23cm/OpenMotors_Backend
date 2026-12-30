@@ -26,6 +26,48 @@ class OperacionInventario(Base):
     resultado = Column(JSON, nullable=False)
 
 
+ORIGENES_ENTRADA_PERMITIDOS = frozenset({
+    "COMPRA_PROVEEDOR",
+    "SALDO_INICIAL",
+    "DEVOLUCION_TALLER",
+    "REPOSICION",
+    "INGRESO_MANUAL",
+    "AJUSTE_MANUAL",
+    "AJUSTE_AUDITADO",
+    "ESCANEO_MANUAL",
+    "ANULACION_FACTURA",
+    "ANULACION_DETALLE_ORDEN",
+})
+
+ORIGENES_SALIDA_PERMITIDOS = frozenset({
+    "TALLER_ORDEN",
+    "RETIRO_INSTALACION_TALLER",
+    "VENTA_MOSTRADOR",
+    "SALIDA_MANUAL",
+    "AJUSTE_MANUAL",
+    "AJUSTE_AUDITADO",
+    "ESCANEO_MANUAL",
+    "CONSUMO_INTERNO",
+    "MERMA",
+})
+
+
+def construir_alerta_stock(prod: Producto) -> dict:
+    """Devuelve los campos estándar de alerta de stock mínimo / sin stock para respuestas de API."""
+    sin_stock = bool(prod.sin_stock)
+    alerta = bool(prod.alerta_stock_minimo)
+    mensaje = (
+        "ALERTA DE STOCK: producto sin existencias disponibles"
+        if sin_stock
+        else ("ALERTA DE STOCK: se alcanzó el mínimo" if alerta else None)
+    )
+    return {
+        "alerta_stock_minimo": alerta,
+        "sin_stock": sin_stock,
+        "mensaje_alerta": mensaje,
+    }
+
+
 def bloquear_orden(db, id_registro):
     if id_registro is None:
         return None
@@ -248,6 +290,13 @@ def registrar_escaneo(db, payload, entrada=True):
     if len(motivo) < 2:
         raise BusinessValidationError("El motivo del movimiento es obligatorio")
 
+    origen_norm = (payload.origen or ("COMPRA_PROVEEDOR" if entrada else "TALLER_ORDEN")).strip().upper()
+    permitidos = ORIGENES_ENTRADA_PERMITIDOS if entrada else ORIGENES_SALIDA_PERMITIDOS
+    if origen_norm not in permitidos:
+        raise BusinessValidationError(
+            f"El origen '{origen_norm}' no es válido para {'entradas' if entrada else 'salidas'} de inventario"
+        )
+
     reg = bloquear_orden(db, getattr(payload, "id_registro", None))
     if reg and reg.estado == 3:
         raise BusinessValidationError("La orden ya fue entregada; no se pueden mover repuestos")
@@ -256,7 +305,7 @@ def registrar_escaneo(db, payload, entrada=True):
     codigo = payload.codigo_barras.strip()
     if not codigo:
         raise BusinessValidationError("Debe ingresar un código de barras")
-    from app.modules.inventario.service import LEGACY_GENERIC_CODES
+    from app.modules.inventario.service import LEGACY_GENERIC_CODES, _validar_codigos_unicos
     if codigo.lower() in LEGACY_GENERIC_CODES:
         raise BusinessValidationError(
             f"El código '{codigo}' es genérico de proveedor y no identifica un producto único"
@@ -264,22 +313,30 @@ def registrar_escaneo(db, payload, entrada=True):
     prod = KardexService.buscar_por_codigo(db, codigo)
     if not prod and entrada and payload.crear_si_no_existe and payload.nombre:
         actor = db.info.get("actor")
-        if actor and "ADMIN" not in actor.roles:
-            raise BusinessValidationError("Solo el administrador puede crear nuevos productos en el catálogo")
+        if actor and "ADMIN" not in actor.roles and "inventario_entradas" not in actor.permisos:
+            raise BusinessValidationError("No tiene permisos para crear nuevos productos en el catálogo")
+        from app.core.validaciones_ec import validar_codigo_barras
+        try:
+            codigo_barras_val = validar_codigo_barras(codigo)
+        except ValueError as exc:
+            raise BusinessValidationError(str(exc))
+        _validar_codigos_unicos(db, codigo_personal=codigo, codigo_barras=codigo_barras_val)
+
         from app.modules.inventario.models import Categoria
-        category = (
-            db.query(Categoria).filter_by(id_categoria=payload.id_categoria).first()
-            if payload.id_categoria
-            else db.query(Categoria).first()
-        )
-        if not category:
-            category = Categoria(nombre="Repuestos Generales")
-            db.add(category)
-            db.flush()
+        if payload.id_categoria is not None:
+            category = db.query(Categoria).filter_by(id_categoria=payload.id_categoria).first()
+            if not category:
+                raise EntityNotFoundError("Categoria", payload.id_categoria)
+        else:
+            category = db.query(Categoria).first()
+            if not category:
+                category = Categoria(nombre="Repuestos Generales")
+                db.add(category)
+                db.flush()
         prod = Producto(
             nombre=payload.nombre.strip(),
             codigo_personal=codigo,
-            codigo_barras=codigo,
+            codigo_barras=codigo_barras_val,
             id_categoria=category.id_categoria,
             unidad_medida=(getattr(payload, "unidad_medida", None) or "UNIDAD").strip().upper(),
             activo=True,
@@ -289,9 +346,18 @@ def registrar_escaneo(db, payload, entrada=True):
             pvp=payload.precio_venta or 0,
             marca=payload.marca,
             stock_minimo=payload.stock_minimo if payload.stock_minimo is not None else 2,
+            duracion_estimada_km=getattr(payload, "duracion_estimada_km", None),
         )
         db.add(prod)
         db.flush()
+        registrar_auditoria(
+            db,
+            payload.id_usuario,
+            "PRODUCTO_CREADO",
+            "Producto",
+            prod.id_producto,
+            f"Producto creado vía escaneo: {prod.codigo_personal} - {prod.nombre} (unidad={prod.unidad_medida})",
+        )
     if not prod:
         raise EntityNotFoundError("Producto con código " + codigo)
     prod = bloquear_producto(db, prod.id_producto)
@@ -301,7 +367,6 @@ def registrar_escaneo(db, payload, entrada=True):
     previous = cached(db, key, fingerprint)
     if previous is not None:
         return previous
-    origen_norm = (payload.origen or ("COMPRA_PROVEEDOR" if entrada else "TALLER_ORDEN")).strip().upper()
     if not entrada and reg:
         from app.modules.taller.flujo import validar_consumo_orden
         validar_consumo_orden(
@@ -324,19 +389,22 @@ def registrar_escaneo(db, payload, entrada=True):
             raise BusinessValidationError(
                 f"La devolución supera el consumo registrado para esta orden (máximo a devolver: {consumido} unidad(es))"
             )
-    origen_final = (payload.origen or ("COMPRA_PROVEEDOR" if entrada else "TALLER_ORDEN")).strip().upper()
+    origen_final = origen_norm
     mov_extras = {}
     if entrada:
         from app.modules.inventario.service import validar_factura_proveedor_obligatoria
 
-        if origen_final != "DEVOLUCION_TALLER" and getattr(payload, "exigir_factura", False):
+        num_raw = getattr(payload, "numero_factura_proveedor", None)
+        comp_raw = getattr(payload, "comprobante_url", None)
+        tiene_comprobante = bool(comp_raw and str(comp_raw).strip())
+        if origen_final != "DEVOLUCION_TALLER" and (getattr(payload, "exigir_factura", False) or tiene_comprobante):
             num_factura_limpio, comp_url_limpio = validar_factura_proveedor_obligatoria(
-                payload.numero_factura_proveedor,
-                payload.comprobante_url,
+                num_raw,
+                comp_raw,
             )
         else:
-            num_factura_limpio = (payload.numero_factura_proveedor or "").strip() or None
-            comp_url_limpio = (payload.comprobante_url or "").strip() or None
+            num_factura_limpio = (num_raw or "").strip() or None
+            comp_url_limpio = (comp_raw or "").strip() or None
 
         prov_limpio = (payload.proveedor or "").strip()
         if payload.costo_unitario is not None:
@@ -394,6 +462,7 @@ def registrar_escaneo(db, payload, entrada=True):
             comprobante_ref=payload.numero_factura_proveedor,
             id_movimiento_kardex=mov.id_movimiento,
             id_usuario_registro=payload.id_usuario,
+            fecha_registro=datetime.now(),
         )
         db.add(gasto)
         db.flush()
@@ -500,6 +569,7 @@ def registrar_ajuste(db, payload, actor_id: int):
         "movimiento": mov.to_dict(),
         "stock_anterior": mov.stock_anterior,
         "stock_nuevo": mov.stock_nuevo,
+        **construir_alerta_stock(prod),
     }
     if key:
         db.add(OperacionInventario(clave=key, huella=fingerprint, resultado=response))

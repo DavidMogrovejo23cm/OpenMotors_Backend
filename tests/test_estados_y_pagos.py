@@ -152,10 +152,20 @@ def test_abono_historico_se_conserva_al_cobrar_el_resto(orden):
 
 
 def test_preparar_cobro_conserva_descuento_y_no_esconde_perdidas(orden):
-    from app.modules.taller.models import BitacoraReparacion
+    from app.modules.inventario.models import Categoria, Producto
+    from app.modules.taller.models import ItemPresupuesto, Presupuesto
     client, headers, engine = orden
     with Session(engine) as db:
-        db.add(BitacoraReparacion(id_registro=1, id_mecanico=1, horas_trabajadas=12, descripcion_trabajo="Trabajo"))
+        cat = Categoria(nombre="Repuestos")
+        db.add(cat)
+        db.flush()
+        prod = Producto(codigo_personal="REP-PERD-1", nombre="Repuesto costoso", costo=120.0, pvp=100.0, stock=5, id_categoria=cat.id_categoria)
+        db.add(prod)
+        db.flush()
+        pres = Presupuesto(numero_presupuesto="PRE-PERD-1", id_registro=1, id_vehiculo=1, id_usuario=1, estado="APROBADO_TOTAL", total_presupuestado=100.0, total_aprobado=100.0)
+        db.add(pres)
+        db.flush()
+        db.add(ItemPresupuesto(id_presupuesto=pres.id_presupuesto, tipo_item="REPUESTO", id_producto=prod.id_producto, descripcion="Repuesto costoso", cantidad=1, precio_unitario=100.0, subtotal=100.0, estado_aprobacion="APROBADO"))
         db.commit()
     preparar = lambda **extra: client.post("/api/notas-venta/preparar", json={"id_registro": 1, **extra}, headers=headers)
     primera = preparar(descuento=10).json()
@@ -258,3 +268,76 @@ def test_migracion_reanuda_un_esquema_incompleto():
         assert row["monto_pagado"] == 30
         assert row["estado_pago"] == "PAGADO"
     engine.dispose()
+
+
+def test_cobro_efectivo_sin_caja_abierta_desde_registro_y_nota_venta_y_rollback(orden, monkeypatch):
+    from app.core.exceptions import BusinessValidationError
+    from app.modules.finanzas.service import CajaService
+    from app.modules.finanzas.models import CierreCaja, MovimientoCaja
+    client, headers, engine = orden
+
+    res_init = client.get("/api/caja/resumen", headers=headers).json()
+    assert res_init["caja_abierta"] is False
+    assert res_init["saldo_actual"] == 0.0
+
+    # 1. Rollback completo si falla después de registrar caja automáticamente (sin apertura previa)
+    original = CajaService.registrar_cobro_efectivo_si_abierta
+
+    def fallar(*args, **kwargs):
+        original(*args, **kwargs)
+        raise BusinessValidationError("Fallo simulado sin apertura previa")
+
+    monkeypatch.setattr(CajaService, "registrar_cobro_efectivo_si_abierta", fallar)
+    r_fail = client.post(
+        "/api/registros/1/pagos",
+        json={"monto": 40, "metodo_pago": "EFECTIVO", "id_operacion": "fail-auto"},
+        headers=headers,
+    )
+    assert r_fail.status_code == 400
+    with Session(engine) as db:
+        assert db.get(Registro, 1).monto_pagado == 0
+        assert db.scalar(select(func.count()).select_from(PagoOrden)) == 0
+        assert db.scalar(select(func.count()).select_from(CierreCaja)) == 0
+        assert db.scalar(select(func.count()).select_from(MovimientoCaja)) == 0
+
+    monkeypatch.undo()
+
+    # 2. Pago EFECTIVO desde POST /api/registros/1/pagos sin NotaDeVenta ni apertura previa
+    r_p1 = client.post(
+        "/api/registros/1/pagos",
+        json={"monto": 40, "metodo_pago": "EFECTIVO", "id_operacion": "auto-reg-1"},
+        headers=headers,
+    )
+    assert r_p1.status_code == 201, r_p1.text
+    res1 = client.get("/api/caja/resumen", headers=headers).json()
+    assert res1["caja_abierta"] is True
+    assert res1["saldo_actual"] == 40.0
+    assert res1["ingresos_hoy"] == 40.0
+
+    # 3. Pago EFECTIVO restante desde POST /api/notas-venta/{id}/confirmar-pago
+    nota = client.post("/api/notas-venta/preparar", json={"id_registro": 1}, headers=headers).json()
+    r_p2 = client.post(
+        f"/api/notas-venta/{nota['id_nota_venta']}/confirmar-pago",
+        json={"monto": 60, "metodo_pago": "EFECTIVO", "id_operacion": "auto-nv-2"},
+        headers=headers,
+    )
+    assert r_p2.status_code == 200, r_p2.text
+    assert r_p2.json()["estado_pago"] == "PAGADO"
+
+    res2 = client.get("/api/caja/resumen", headers=headers).json()
+    assert res2["caja_abierta"] is True
+    assert res2["saldo_actual"] == 100.0
+    assert res2["ingresos_hoy"] == 100.0
+
+    movs = client.get("/api/caja/movimientos", headers=headers).json()
+    ingresos = [m for m in movs if m["tipo"] == "INGRESO" and m["id_registro"] == 1]
+    assert len(ingresos) == 2
+    assert sum(m["monto"] for m in ingresos) == 100.0
+
+    fin = client.get("/api/finanzas/resumen-periodo", headers=headers).json()
+    assert fin["desglose_metodos"]["EFECTIVO"] == 100.0
+    assert fin["total_ingresos"] == 100.0
+
+    rep_nv = client.get("/api/notas-venta/reportes/financiero", headers=headers).json()
+    assert rep_nv["desglose_metodos"]["EFECTIVO"] == 100.0
+    assert rep_nv["total_ingresos"] == 100.0

@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import func, text, update
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import BusinessValidationError, ConflictError
+from app.core.exceptions import BusinessValidationError, ConflictError, EntityNotFoundError
 from app.modules.finanzas.models import (
     CategoriaMovimiento,
     PagoEmpleado,
@@ -17,6 +17,7 @@ from app.modules.taller.models import Registro
 from app.modules.taller.pagos import PagoOrden
 from app.modules.taller.service import RegistroService
 from app.modules.facturacion.models import Factura
+from app.modules.vehiculos.models import Vehiculo
 
 
 DEFAULT_CATEGORIAS = [
@@ -92,11 +93,19 @@ class FinanzasService:
         db.commit()
 
     @staticmethod
-    def listar_categorias(db: Session, tipo: Optional[str] = None) -> List[Dict[str, Any]]:
+    def listar_categorias(
+        db: Session,
+        tipo: Optional[str] = None,
+        incluir_inactivas: bool = False,
+    ) -> List[Dict[str, Any]]:
         FinanzasService.asegurar_categorias(db)
-        query = db.query(CategoriaMovimiento).filter(CategoriaMovimiento.activa == True)  # noqa: E712
-        if tipo:
+        query = db.query(CategoriaMovimiento)
+        if not incluir_inactivas:
+            query = query.filter(CategoriaMovimiento.activa == True)  # noqa: E712
+        if tipo is not None:
             t = tipo.strip().upper()
+            if t not in ("INGRESO", "EGRESO", "AMBOS"):
+                raise BusinessValidationError("El tipo debe ser INGRESO, EGRESO o AMBOS")
             query = query.filter((CategoriaMovimiento.tipo == t) | (CategoriaMovimiento.tipo == "AMBOS"))
         return [c.to_dict() for c in query.order_by(CategoriaMovimiento.tipo.asc(), CategoriaMovimiento.nombre.asc()).all()]
 
@@ -145,6 +154,92 @@ class FinanzasService:
         return cat.to_dict()
 
     @staticmethod
+    def actualizar_categoria(
+        db: Session,
+        id_categoria: int,
+        nombre: Optional[str],
+        tipo: Optional[str],
+        descripcion: Optional[str],
+        es_personal: Optional[bool],
+        actor_id: int,
+        fields_set: Optional[set] = None,
+    ) -> Dict[str, Any]:
+        FinanzasService.asegurar_categorias(db)
+        cat = db.get(CategoriaMovimiento, id_categoria)
+        if not cat:
+            raise EntityNotFoundError("Categoría financiera", id_categoria)
+
+        if nombre is not None:
+            nombre_limpio = nombre.strip()
+            if len(nombre_limpio) < 2:
+                raise BusinessValidationError("El nombre de la categoría es obligatorio")
+            existente = (
+                db.query(CategoriaMovimiento)
+                .filter(
+                    func.lower(CategoriaMovimiento.nombre) == nombre_limpio.lower(),
+                    CategoriaMovimiento.id_categoria != id_categoria,
+                )
+                .first()
+            )
+            if existente:
+                raise ConflictError("Ya existe una categoría financiera con ese nombre")
+            cat.nombre = nombre_limpio
+
+        if tipo is not None:
+            tipo_norm = tipo.strip().upper()
+            if tipo_norm not in ("INGRESO", "EGRESO", "AMBOS"):
+                raise BusinessValidationError("El tipo debe ser INGRESO, EGRESO o AMBOS")
+            cat.tipo = tipo_norm
+
+        if fields_set is None or "descripcion" in fields_set or descripcion is not None:
+            cat.descripcion = descripcion.strip() if descripcion else None
+
+        if es_personal is not None:
+            cat.es_personal = bool(es_personal)
+
+        db.flush()
+        registrar_auditoria(
+            db,
+            actor_id,
+            "FINANZAS_CATEGORIA_ACTUALIZADA",
+            "CategoriaMovimiento",
+            cat.id_categoria,
+            f"Categoría financiera actualizada: {cat.nombre} ({cat.tipo})",
+        )
+        db.commit()
+        db.refresh(cat)
+        return cat.to_dict()
+
+    @staticmethod
+    def cambiar_estado_categoria(
+        db: Session,
+        id_categoria: int,
+        activa: Optional[bool],
+        actor_id: int,
+    ) -> Dict[str, Any]:
+        FinanzasService.asegurar_categorias(db)
+        cat = db.get(CategoriaMovimiento, id_categoria)
+        if not cat:
+            raise EntityNotFoundError("Categoría financiera", id_categoria)
+
+        nuevo_estado = (not bool(cat.activa)) if activa is None else bool(activa)
+        cat.activa = nuevo_estado
+        estado_txt = "activada" if nuevo_estado else "desactivada"
+
+        db.flush()
+        registrar_auditoria(
+            db,
+            actor_id,
+            "FINANZAS_CATEGORIA_ESTADO",
+            "CategoriaMovimiento",
+            cat.id_categoria,
+            f"Categoría financiera {estado_txt}: {cat.nombre}",
+        )
+        db.commit()
+        db.refresh(cat)
+        return cat.to_dict()
+
+    @staticmethod
     def validar_categoria_egreso(db: Session, categoria: Optional[str], concepto: str) -> str:
         """Valida que una categoría explícita exista en el catálogo activo; si se omite, infiere o conserva compatibilidad."""
         FinanzasService.asegurar_categorias(db)
@@ -179,7 +274,14 @@ class FinanzasService:
         q: Optional[str] = None,
     ) -> Dict[str, Any]:
         """RF-36 / HU-46: Consolidado de cuentas por cobrar agrupado por cliente."""
-        registros = db.query(Registro).order_by(Registro.fecha.desc(), Registro.id_registro.desc()).all()
+        query = db.query(Registro).filter(
+            func.coalesce(Registro.costo_total, 0.0) > func.coalesce(Registro.monto_pagado, 0.0)
+        )
+        if id_cliente is not None:
+            query = query.join(Vehiculo, Registro.id_vehiculo == Vehiculo.id_vehiculo).filter(
+                Vehiculo.id_usuario == id_cliente
+            )
+        registros = query.order_by(Registro.fecha.desc(), Registro.id_registro.desc()).all()
         dtos = RegistroService.construir_listados_batch(db, registros)
         por_cliente: Dict[int, Dict[str, Any]] = {}
         busqueda = (q or "").strip().lower()
@@ -401,13 +503,21 @@ class CajaService:
         abierta = CajaService.sesion_abierta(db)
         saldo = CajaService.saldo_actual(db)
         hoy_inicio = datetime.combine(date.today(), datetime.min.time())
-        movs_hoy = db.query(MovimientoCaja).filter(MovimientoCaja.fecha >= hoy_inicio).all()
-        ingresos_hoy = sum(float(m.monto or 0.0) for m in movs_hoy if m.tipo in ("INGRESO", "APERTURA"))
+        movs_hoy = (
+            db.query(MovimientoCaja)
+            .filter(MovimientoCaja.fecha >= hoy_inicio)
+            .order_by(MovimientoCaja.id_movimiento.asc())
+            .all()
+        )
+        aperturas_hoy = [m for m in movs_hoy if m.tipo == "APERTURA"]
+        fondo_apertura_hoy = float(aperturas_hoy[-1].monto or 0.0) if aperturas_hoy else 0.0
+        ingresos_hoy = sum(float(m.monto or 0.0) for m in movs_hoy if m.tipo == "INGRESO")
         retiros_hoy = sum(float(m.monto or 0.0) for m in movs_hoy if m.tipo == "RETIRO")
         return {
             "saldo_actual": saldo,
             "caja_abierta": abierta is not None,
             "sesion_actual": abierta.to_dict() if abierta else None,
+            "fondo_apertura_hoy": round(fondo_apertura_hoy, 2),
             "ingresos_hoy": round(ingresos_hoy, 2),
             "retiros_hoy": round(retiros_hoy, 2),
         }
@@ -436,14 +546,59 @@ class CajaService:
         return [c.to_dict() for c in cierres]
 
     @staticmethod
-    def abrir_caja(db: Session, monto_inicial: Any, observaciones: Optional[str], actor_id: int) -> Dict[str, Any]:
+    def abrir_caja(
+        db: Session,
+        monto_inicial: Any,
+        observaciones: Optional[str],
+        actor_id: int,
+        es_aporte_adicional: bool = False,
+    ) -> Dict[str, Any]:
         CajaService.bloquear_operacion(db)
         if CajaService.sesion_abierta(db):
             raise BusinessValidationError("Ya existe una caja abierta. Ciérrala antes de abrir una nueva.")
         monto = _parse_money(monto_inicial, allow_zero=True)
         ahora = datetime.now()
         saldo_ant = CajaService.saldo_actual(db)
-        nuevo_saldo = round(saldo_ant + monto, 2)
+        obs_limpia = observaciones.strip() if observaciones else None
+
+        if saldo_ant == 0:
+            nuevo_saldo = monto
+            saldo_para_apertura = saldo_ant
+            motivo_apertura = "Apertura de caja"
+            detalle_ajuste = ""
+        elif es_aporte_adicional:
+            nuevo_saldo = round(saldo_ant + monto, 2)
+            saldo_para_apertura = saldo_ant
+            motivo_apertura = "Apertura de caja (aporte adicional)"
+            detalle_ajuste = f" (aporte adicional sobre saldo previo ${saldo_ant:.2f})"
+        else:
+            nuevo_saldo = monto
+            diferencia = round(monto - saldo_ant, 2)
+            motivo_apertura = "Apertura de caja"
+            if abs(diferencia) >= 0.01:
+                tipo_aj = "INGRESO" if diferencia > 0 else "RETIRO"
+                monto_aj = round(abs(diferencia), 2)
+                motivo_aj = (
+                    f"Ajuste cambio de turno en apertura "
+                    f"({'ingreso' if diferencia > 0 else 'retiro'} respecto a saldo previo ${saldo_ant:.2f})"
+                )
+                db.add(
+                    MovimientoCaja(
+                        fecha=ahora,
+                        tipo=tipo_aj,
+                        monto=monto_aj,
+                        motivo=motivo_aj,
+                        id_usuario=actor_id,
+                        saldo_anterior=saldo_ant,
+                        saldo_resultante=nuevo_saldo,
+                        observaciones=obs_limpia,
+                    )
+                )
+                saldo_para_apertura = nuevo_saldo
+                detalle_ajuste = f" (ajuste de turno {diferencia:+.2f} desde saldo previo ${saldo_ant:.2f})"
+            else:
+                saldo_para_apertura = saldo_ant
+                detalle_ajuste = ""
 
         sesion = CierreCaja(
             fecha_apertura=ahora,
@@ -453,7 +608,7 @@ class CajaService:
             saldo_esperado=nuevo_saldo,
             estado="ABIERTA",
             id_usuario_apertura=actor_id,
-            observaciones=observaciones.strip() if observaciones else None,
+            observaciones=obs_limpia,
         )
         db.add(sesion)
         db.add(
@@ -461,11 +616,11 @@ class CajaService:
                 fecha=ahora,
                 tipo="APERTURA",
                 monto=monto,
-                motivo="Apertura de caja",
+                motivo=motivo_apertura,
                 id_usuario=actor_id,
-                saldo_anterior=saldo_ant,
+                saldo_anterior=saldo_para_apertura,
                 saldo_resultante=nuevo_saldo,
-                observaciones=observaciones.strip() if observaciones else None,
+                observaciones=obs_limpia,
             )
         )
         db.flush()
@@ -475,7 +630,7 @@ class CajaService:
             "CAJA_APERTURA",
             "CierreCaja",
             sesion.id_cierre,
-            f"Apertura de caja con monto inicial ${monto:.2f}. Saldo: ${nuevo_saldo:.2f}",
+            f"Apertura de caja con monto inicial ${monto:.2f}{detalle_ajuste}. Saldo: ${nuevo_saldo:.2f}",
         )
         db.commit()
         db.refresh(sesion)
@@ -493,6 +648,9 @@ class CajaService:
         id_registro: Optional[int] = None,
     ) -> Dict[str, Any]:
         CajaService.bloquear_operacion(db)
+        abierta = CajaService.sesion_abierta(db)
+        if not abierta:
+            raise BusinessValidationError("Debes abrir la caja antes de registrar movimientos manuales")
         tipo_norm = (tipo or "").strip().upper()
         if tipo_norm not in ("INGRESO", "RETIRO"):
             raise BusinessValidationError("El tipo de movimiento debe ser INGRESO o RETIRO")
@@ -522,13 +680,11 @@ class CajaService:
         )
         db.add(mov)
 
-        abierta = CajaService.sesion_abierta(db)
-        if abierta:
-            if tipo_norm == "INGRESO":
-                abierta.total_ingresos = round(float(abierta.total_ingresos or 0.0) + monto, 2)
-            else:
-                abierta.total_retiros = round(float(abierta.total_retiros or 0.0) + monto, 2)
-            abierta.saldo_esperado = nuevo_saldo
+        if tipo_norm == "INGRESO":
+            abierta.total_ingresos = round(float(abierta.total_ingresos or 0.0) + monto, 2)
+        else:
+            abierta.total_retiros = round(float(abierta.total_retiros or 0.0) + monto, 2)
+        abierta.saldo_esperado = nuevo_saldo
 
         db.flush()
         registrar_auditoria(
@@ -593,28 +749,73 @@ class CajaService:
         return abierta.to_dict()
 
     @staticmethod
-    def registrar_cobro_efectivo_si_abierta(db: Session, id_registro: int, monto: float, actor_id: int) -> None:
-        """Si hay caja abierta, refleja el abono en efectivo dentro de los movimientos de caja."""
-        CajaService.bloquear_operacion(db)
+    def _asegurar_sesion_abierta_automatica(db: Session, actor_id: Optional[int]) -> CierreCaja:
+        """Si no existe una sesión de caja abierta, inicia una automáticamente preservando el saldo previo."""
         abierta = CajaService.sesion_abierta(db)
-        if not abierta:
-            return
+        if abierta:
+            return abierta
+        ahora = datetime.now()
         saldo_ant = CajaService.saldo_actual(db)
-        nuevo_saldo = round(saldo_ant + float(monto), 2)
+        usuario_id = actor_id if actor_id else None
+        sesion = CierreCaja(
+            fecha_apertura=ahora,
+            monto_inicial=saldo_ant,
+            total_ingresos=0.0,
+            total_retiros=0.0,
+            saldo_esperado=saldo_ant,
+            estado="ABIERTA",
+            id_usuario_apertura=usuario_id,
+            observaciones="Apertura automática por cobro en efectivo",
+        )
+        db.add(sesion)
+        db.add(
+            MovimientoCaja(
+                fecha=ahora,
+                tipo="APERTURA",
+                monto=saldo_ant,
+                motivo="Apertura automática de caja por cobro en efectivo",
+                id_usuario=usuario_id,
+                saldo_anterior=saldo_ant,
+                saldo_resultante=saldo_ant,
+                observaciones="Sesión iniciada automáticamente al registrar cobro en efectivo",
+            )
+        )
+        db.flush()
+        registrar_auditoria(
+            db,
+            usuario_id,
+            "CAJA_APERTURA_AUTOMATICA",
+            "CierreCaja",
+            sesion.id_cierre,
+            f"Apertura automática de caja al registrar cobro en efectivo. Saldo previo: ${saldo_ant:.2f}",
+        )
+        return sesion
+
+    @staticmethod
+    def registrar_cobro_efectivo_si_abierta(db: Session, id_registro: int, monto: float, actor_id: Optional[int]) -> None:
+        """Refleja el abono en efectivo de una orden en caja; si no había sesión abierta, inicia una automáticamente."""
+        monto_r = round(float(monto), 2)
+        if monto_r <= 0:
+            return
+        CajaService.bloquear_operacion(db)
+        abierta = CajaService._asegurar_sesion_abierta_automatica(db, actor_id)
+        saldo_ant = CajaService.saldo_actual(db)
+        nuevo_saldo = round(saldo_ant + monto_r, 2)
         mov = MovimientoCaja(
             fecha=datetime.now(),
             tipo="INGRESO",
-            monto=round(float(monto), 2),
+            monto=monto_r,
             motivo=f"Cobro en efectivo Orden #{id_registro}",
             referencia=f"ORD-{id_registro:06d}",
             id_registro=id_registro,
-            id_usuario=actor_id,
+            id_usuario=actor_id if actor_id else None,
             saldo_anterior=saldo_ant,
             saldo_resultante=nuevo_saldo,
         )
         db.add(mov)
-        abierta.total_ingresos = round(float(abierta.total_ingresos or 0.0) + float(monto), 2)
+        abierta.total_ingresos = round(float(abierta.total_ingresos or 0.0) + monto_r, 2)
         abierta.saldo_esperado = nuevo_saldo
+        db.flush()
 
     @staticmethod
     def registrar_venta_mostrador_efectivo_si_abierta(
@@ -655,12 +856,30 @@ class CajaService:
         monto: float,
         actor_id: int,
     ) -> None:
-        """Si hay caja abierta y la venta anulada fue en efectivo, registra la reversión en caja."""
+        """Si hay caja abierta y la venta anulada entró originalmente a caja, registra la reversión (total o parcial)."""
         CajaService.bloquear_operacion(db)
         abierta = CajaService.sesion_abierta(db)
         if not abierta or float(monto) <= 0:
             return
-        monto_r = round(float(monto), 2)
+        ref = f"FAC-{id_factura:06d}"
+        total_ingresado = float(
+            db.query(func.coalesce(func.sum(MovimientoCaja.monto), 0.0))
+            .filter(MovimientoCaja.referencia == ref, MovimientoCaja.tipo == "INGRESO")
+            .scalar()
+            or 0.0
+        )
+        total_revertido = float(
+            db.query(func.coalesce(func.sum(MovimientoCaja.monto), 0.0))
+            .filter(MovimientoCaja.referencia == ref, MovimientoCaja.tipo == "RETIRO")
+            .scalar()
+            or 0.0
+        )
+        pendiente_revertir = round(total_ingresado - total_revertido, 2)
+        if total_ingresado <= 0 or pendiente_revertir <= 0:
+            return
+        monto_r = min(round(float(monto), 2), pendiente_revertir)
+        if monto_r <= 0:
+            return
         saldo_ant = CajaService.saldo_actual(db)
         if monto_r > saldo_ant:
             raise BusinessValidationError(
@@ -674,7 +893,7 @@ class CajaService:
                 tipo="RETIRO",
                 monto=monto_r,
                 motivo=f"Anulación venta mostrador en efectivo Factura #{id_factura}",
-                referencia=f"FAC-{id_factura:06d}",
+                referencia=ref,
                 id_usuario=actor_id,
                 saldo_anterior=saldo_ant,
                 saldo_resultante=nuevo_saldo,
@@ -682,3 +901,100 @@ class CajaService:
         )
         abierta.total_retiros = round(float(abierta.total_retiros or 0.0) + monto_r, 2)
         abierta.saldo_esperado = nuevo_saldo
+
+    @staticmethod
+    def registrar_egreso_efectivo_si_abierta(
+        db: Session,
+        *,
+        id_pago: int,
+        monto: float,
+        concepto: str,
+        actor_id: int,
+    ) -> bool:
+        """Si hay caja abierta, descuenta el egreso en efectivo de caja en la misma transacción."""
+        CajaService.bloquear_operacion(db)
+        abierta = CajaService.sesion_abierta(db)
+        if not abierta:
+            return False
+        monto_r = round(float(monto), 2)
+        saldo_ant = CajaService.saldo_actual(db)
+        if monto_r > saldo_ant:
+            raise BusinessValidationError(
+                f"Saldo insuficiente en caja para pagar egreso en efectivo #{id_pago} "
+                f"(disponible: ${saldo_ant:.2f}, requerido: ${monto_r:.2f})"
+            )
+        nuevo_saldo = round(saldo_ant - monto_r, 2)
+        db.add(
+            MovimientoCaja(
+                fecha=datetime.now(),
+                tipo="RETIRO",
+                monto=monto_r,
+                motivo=f"Egreso en efectivo #{id_pago}: {concepto[:180]}",
+                referencia=f"EGRESO-{id_pago}",
+                id_usuario=actor_id,
+                saldo_anterior=saldo_ant,
+                saldo_resultante=nuevo_saldo,
+            )
+        )
+        abierta.total_retiros = round(float(abierta.total_retiros or 0.0) + monto_r, 2)
+        abierta.saldo_esperado = nuevo_saldo
+        return True
+
+    @staticmethod
+    def revertir_egreso_efectivo_si_corresponde(
+        db: Session,
+        *,
+        id_pago: int,
+        monto: float,
+        concepto: str,
+        actor_id: int,
+    ) -> bool:
+        """Si el egreso tuvo retiro en caja (EGRESO-{id_pago}) y su sesión sigue abierta, registra INGRESO compensatorio."""
+        CajaService.bloquear_operacion(db)
+        ref = f"EGRESO-{id_pago}"
+        tuvo_retiro = (
+            db.query(MovimientoCaja)
+            .filter(MovimientoCaja.referencia == ref, MovimientoCaja.tipo == "RETIRO")
+            .first()
+        )
+        ya_revertido = (
+            db.query(MovimientoCaja)
+            .filter(MovimientoCaja.referencia == ref, MovimientoCaja.tipo == "INGRESO")
+            .first()
+        )
+        if not tuvo_retiro or ya_revertido:
+            return False
+        abierta = CajaService.sesion_abierta(db)
+        cierre_posterior = (
+            db.query(MovimientoCaja)
+            .filter(
+                MovimientoCaja.tipo == "CIERRE",
+                MovimientoCaja.id_movimiento > tuvo_retiro.id_movimiento,
+            )
+            .first()
+        )
+        if not abierta or cierre_posterior is not None:
+            raise BusinessValidationError(
+                "No se puede anular un egreso descontado de una sesión de caja ya cerrada, "
+                "ya que alteraría el arqueo cerrado."
+            )
+        monto_r = round(float(monto), 2)
+        if monto_r <= 0:
+            return False
+        saldo_ant = CajaService.saldo_actual(db)
+        nuevo_saldo = round(saldo_ant + monto_r, 2)
+        db.add(
+            MovimientoCaja(
+                fecha=datetime.now(),
+                tipo="INGRESO",
+                monto=monto_r,
+                motivo=f"Reversión por anulación de egreso #{id_pago}: {concepto[:170]}",
+                referencia=ref,
+                id_usuario=actor_id,
+                saldo_anterior=saldo_ant,
+                saldo_resultante=nuevo_saldo,
+            )
+        )
+        abierta.total_ingresos = round(float(abierta.total_ingresos or 0.0) + monto_r, 2)
+        abierta.saldo_esperado = nuevo_saldo
+        return True

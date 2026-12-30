@@ -20,10 +20,13 @@ class PagoOrden(Base):
     fecha = Column(DateTime, nullable=False, default=datetime.now)
 
 def registrar_abono(db: Session, reg, monto, metodo: str, actor: int, referencia=None, id_operacion=None):
+    referencia = (referencia or "").strip() or None
+    metodo_norm = (metodo or "").strip().upper()
     if id_operacion:
         anterior = scoped_query(db, PagoOrden).filter_by(id_registro=reg.id_registro, id_operacion=id_operacion).first()
         if anterior:
-            if float(anterior.monto) != float(monto) or anterior.metodo != metodo.upper() or anterior.referencia != referencia:
+            ref_anterior = (anterior.referencia or "").strip() or None
+            if float(anterior.monto) != float(monto) or anterior.metodo != metodo_norm or ref_anterior != referencia:
                 raise BusinessValidationError("La operación ya existe con otros datos de pago")
             return False
     try:
@@ -32,7 +35,7 @@ def registrar_abono(db: Session, reg, monto, metodo: str, actor: int, referencia
         raise BusinessValidationError("Monto inválido")
     if not valor.is_finite() or valor <= 0 or valor > Decimal("9999999999.99") or valor != valor.quantize(Decimal("0.01")):
         raise BusinessValidationError("El monto debe ser positivo y tener máximo dos decimales")
-    metodo = metodo.upper()
+    metodo = metodo_norm
     if metodo not in {"EFECTIVO", "TRANSFERENCIA", "TARJETA"}:
         raise BusinessValidationError("Método de pago inválido")
     pagado = Decimal(str(reg.monto_pagado or 0)).quantize(Decimal("0.01"))
@@ -47,4 +50,21 @@ def registrar_abono(db: Session, reg, monto, metodo: str, actor: int, referencia
     if metodo == "EFECTIVO":
         from app.modules.finanzas.service import CajaService
         CajaService.registrar_cobro_efectivo_si_abierta(db, reg.id_registro, float(valor), actor)
+
+
+def recalcular_estado_pago_registro(reg) -> str:
+    """Recalcula estado_pago y fecha_facturado de una orden según costo_total y monto_pagado."""
+    pagado = Decimal(str(reg.monto_pagado or 0)).quantize(Decimal("0.01"))
+    total = Decimal(str(reg.costo_total or 0)).quantize(Decimal("0.01"))
+    if pagado <= Decimal("0.00"):
+        reg.estado_pago = EstadoPago.PENDIENTE
+        reg.fecha_facturado = None
+    elif pagado >= total:
+        reg.estado_pago = EstadoPago.PAGADO
+        if reg.fecha_facturado is None:
+            reg.fecha_facturado = datetime.now()
+    else:
+        reg.estado_pago = EstadoPago.PARCIAL
+        reg.fecha_facturado = None
+    return reg.estado_pago
 

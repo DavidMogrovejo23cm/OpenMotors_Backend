@@ -1,7 +1,7 @@
 from typing import Optional
 from datetime import date, datetime
 from pydantic import BaseModel, ConfigDict, Field, AliasChoices
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Body, Depends, Query, Response, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -41,11 +41,27 @@ class CategoriaMovimientoCreate(BaseModel):
     es_personal: bool = Field(default=False, validation_alias=AliasChoices("es_personal", "esPersonal"))
 
 
+class CategoriaMovimientoUpdate(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="ignore", str_strip_whitespace=True)
+
+    nombre: Optional[str] = Field(default=None, min_length=2, max_length=100)
+    tipo: Optional[str] = Field(default=None)
+    descripcion: Optional[str] = Field(default=None, max_length=255)
+    es_personal: Optional[bool] = Field(default=None, validation_alias=AliasChoices("es_personal", "esPersonal"))
+
+
+class CategoriaEstadoUpdate(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    activa: Optional[bool] = Field(default=None, validation_alias=AliasChoices("activa", "activo"))
+
+
 class CajaAperturaRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     monto_inicial: FloatSinBool = Field(default=0.0, ge=0.0, allow_inf_nan=False, validation_alias=AliasChoices("monto_inicial", "montoInicial"))
     observaciones: Optional[str] = None
+    es_aporte_adicional: bool = Field(default=False, validation_alias=AliasChoices("es_aporte_adicional", "esAporteAdicional"))
 
 
 class CajaMovimientoCreate(BaseModel):
@@ -144,6 +160,8 @@ def registrar_pago(
         empleado = db.get(Usuario, payload.id_empleado)
         if not empleado:
             raise EntityNotFoundError("Empleado", payload.id_empleado)
+        if empleado.activo is False:
+            raise BusinessValidationError("El empleado está inactivo o suspendido")
         if not any(link.estado == 1 and link.rol and link.rol.nombre in ("MECANICO", "ADMIN") for link in empleado.roles):
             raise BusinessValidationError("Seleccione un empleado activo del taller")
         if not beneficiario_default:
@@ -185,9 +203,30 @@ def registrar_pago(
         comprobante_ref=payload.comprobante_ref,
         id_usuario_registro=actor.id_usuario,
         anulado=False,
+        fecha_registro=datetime.now(),
     )
     db.add(nuevo)
     db.flush()
+
+    nota_caja_auditoria = ""
+    if metodo_norm == "EFECTIVO":
+        descontado_caja = CajaService.registrar_egreso_efectivo_si_abierta(
+            db,
+            id_pago=nuevo.id_pago,
+            monto=monto_validado,
+            concepto=nuevo.concepto,
+            actor_id=actor.id_usuario,
+        )
+        if descontado_caja:
+            nota_caja_auditoria = f" [descontado de caja ref=EGRESO-{nuevo.id_pago}]"
+        else:
+            nota_caja_auditoria = " [fuera de caja chica: caja cerrada]"
+            nota_fuera = "Registrado fuera de caja chica (caja cerrada)"
+            if nuevo.notas:
+                nuevo.notas = f"{nuevo.notas.strip()} | {nota_fuera}"[:500]
+            else:
+                nuevo.notas = nota_fuera
+
     registrar_auditoria(
         db,
         actor.id_usuario,
@@ -195,7 +234,8 @@ def registrar_pago(
         "PagoEmpleado",
         nuevo.id_pago,
         f"Egreso '{nuevo.concepto}' ({nuevo.categoria}) por ${nuevo.monto:.2f}"
-        + (f" periodo={nuevo.periodo_cubierto}" if nuevo.periodo_cubierto else ""),
+        + (f" periodo={nuevo.periodo_cubierto}" if nuevo.periodo_cubierto else "")
+        + nota_caja_auditoria,
     )
     db.commit()
     db.refresh(nuevo)
@@ -209,22 +249,36 @@ def eliminar_pago(
     db: Session = Depends(get_db),
     actor: CurrentUser = Depends(require_roles("ADMIN")),
 ):
-    pago = db.query(PagoEmpleado).filter(PagoEmpleado.id_pago == id_pago).first()
-    if pago and not pago.anulado:
-        # HU-53 / Fase 5: Anulación lógica auditable en lugar de borrado físico silencioso
-        pago.anulado = True
-        pago.motivo_anulacion = (motivo or "Anulación administrativa").strip()[:300]
-        pago.anulado_por = actor.id_usuario
-        pago.fecha_anulacion = datetime.now()
-        registrar_auditoria(
-            db,
-            actor.id_usuario,
-            "PAGO_EGRESO_ANULADO",
-            "PagoEmpleado",
-            pago.id_pago,
-            f"Anulado egreso #{pago.id_pago} ({pago.concepto} ${pago.monto:.2f}): {pago.motivo_anulacion}",
-        )
-        db.commit()
+    CajaService.bloquear_operacion(db)
+    pago = db.query(PagoEmpleado).filter(PagoEmpleado.id_pago == id_pago).with_for_update().first()
+    if not pago:
+        raise EntityNotFoundError("Pago / Egreso", id_pago)
+    if pago.anulado:
+        raise BusinessValidationError(f"El pago/egreso #{id_pago} ya se encuentra anulado")
+
+    # HU-53 / Fase 5: Anulación lógica auditable en lugar de borrado físico silencioso
+    pago.anulado = True
+    pago.motivo_anulacion = (motivo or "Anulación administrativa").strip()[:300]
+    pago.anulado_por = actor.id_usuario
+    pago.fecha_anulacion = datetime.now()
+
+    revertido_caja = CajaService.revertir_egreso_efectivo_si_corresponde(
+        db,
+        id_pago=pago.id_pago,
+        monto=float(pago.monto or 0.0),
+        concepto=pago.concepto,
+        actor_id=actor.id_usuario,
+    )
+    nota_reversion = " [ingreso compensatorio registrado en caja]" if revertido_caja else ""
+    registrar_auditoria(
+        db,
+        actor.id_usuario,
+        "PAGO_EGRESO_ANULADO",
+        "PagoEmpleado",
+        pago.id_pago,
+        f"Anulado egreso #{pago.id_pago} ({pago.concepto} ${pago.monto:.2f}): {pago.motivo_anulacion}{nota_reversion}",
+    )
+    db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -235,10 +289,11 @@ def eliminar_pago(
 @finanzas_router.get("/categorias")
 def listar_categorias_financieras(
     tipo: Optional[str] = Query(default=None),
+    incluir_inactivas: bool = Query(default=False),
     db: Session = Depends(get_db),
 ):
     """RF-33 / HU-43: Catálogo oficial de clasificación financiera."""
-    return FinanzasService.listar_categorias(db, tipo=tipo)
+    return FinanzasService.listar_categorias(db, tipo=tipo, incluir_inactivas=incluir_inactivas)
 
 
 @finanzas_router.post("/categorias", status_code=status.HTTP_201_CREATED)
@@ -253,6 +308,40 @@ def crear_categoria_financiera(
         tipo=payload.tipo,
         descripcion=payload.descripcion,
         es_personal=payload.es_personal,
+        actor_id=actor.id_usuario,
+    )
+
+
+@finanzas_router.put("/categorias/{id_categoria}")
+def actualizar_categoria_financiera(
+    id_categoria: int,
+    payload: CategoriaMovimientoUpdate,
+    db: Session = Depends(get_db),
+    actor: CurrentUser = Depends(require_roles("ADMIN")),
+):
+    return FinanzasService.actualizar_categoria(
+        db,
+        id_categoria=id_categoria,
+        nombre=payload.nombre,
+        tipo=payload.tipo,
+        descripcion=payload.descripcion,
+        es_personal=payload.es_personal,
+        actor_id=actor.id_usuario,
+        fields_set=payload.model_fields_set,
+    )
+
+
+@finanzas_router.patch("/categorias/{id_categoria}/estado")
+def cambiar_estado_categoria_financiera(
+    id_categoria: int,
+    payload: Optional[CategoriaEstadoUpdate] = Body(default=None),
+    db: Session = Depends(get_db),
+    actor: CurrentUser = Depends(require_roles("ADMIN")),
+):
+    return FinanzasService.cambiar_estado_categoria(
+        db,
+        id_categoria=id_categoria,
+        activa=payload.activa if payload is not None else None,
         actor_id=actor.id_usuario,
     )
 
@@ -308,7 +397,13 @@ def abrir_caja(
     db: Session = Depends(get_db),
     actor: CurrentUser = Depends(require_roles("ADMIN")),
 ):
-    return CajaService.abrir_caja(db, payload.monto_inicial, payload.observaciones, actor.id_usuario)
+    return CajaService.abrir_caja(
+        db,
+        payload.monto_inicial,
+        payload.observaciones,
+        actor.id_usuario,
+        es_aporte_adicional=payload.es_aporte_adicional,
+    )
 
 
 @caja_router.post("/movimientos", status_code=status.HTTP_201_CREATED)

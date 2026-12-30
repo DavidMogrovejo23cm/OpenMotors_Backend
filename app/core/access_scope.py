@@ -74,7 +74,9 @@ def scoped_query(db, model):
     if name == "movimientos_kardex":
         if mechanic and "inventario_entradas" in actor.permisos:
             return query
-        return query.filter(c.id_registro.in_(order_ids))
+        if mechanic and "inventario_consumos" in actor.permisos:
+            return query.filter(c.id_registro.is_not(None), c.id_registro.in_(order_ids))
+        return query.filter(false())
     if name == "rutas":
         return query.filter(c.id_usuario == actor.id_usuario)
     if "id_registro" in c and name not in ("registros",):

@@ -2,7 +2,7 @@
 from datetime import datetime
 from app.core.access_scope import scoped_query
 from app.core.exceptions import BusinessValidationError
-from app.modules.taller.models import Presupuesto, ItemPresupuesto
+from app.modules.taller.models import Presupuesto, ItemPresupuesto, DanoAdicional
 from app.modules.facturacion.models import NotaDeVenta
 from app.modules.inventario.models import MovimientoKardex
 from app.modules.inventario.movimientos import (
@@ -19,18 +19,38 @@ def presupuesto_actual(db, reg):
     return scoped_query(db, Presupuesto).filter_by(id_registro=reg.id_registro).order_by(Presupuesto.id_presupuesto.desc()).first()
 
 
+def total_danos_aprobados_orden(db, id_registro: int) -> float:
+    """Devuelve el total de daños adicionales aprobados para la orden."""
+    danos = (
+        scoped_query(db, DanoAdicional)
+        .filter(DanoAdicional.id_registro == id_registro, DanoAdicional.estado == 'APROBADO')
+        .all()
+    )
+    return round(sum(float(d.costo_estimado or 0.0) for d in danos), 2)
+
+
 def recalcular(db, reg, p, actor_id):
     for it in p.items:
         it.subtotal = round(float(it.cantidad) * float(it.precio_unitario), 2)
     p.subtotal_mano_obra = round(sum(it.subtotal for it in p.items if it.tipo_item == 'MANO_OBRA'), 2)
     p.subtotal_repuestos = round(sum(it.subtotal for it in p.items if it.tipo_item != 'MANO_OBRA'), 2)
     p.total_presupuestado = max(0, round(p.subtotal_mano_obra + p.subtotal_repuestos - float(p.descuento or 0), 2))
+    total_danos_aprobados = total_danos_aprobados_orden(db, reg.id_registro)
     aprobados = [it for it in p.items if it.estado_aprobacion == 'APROBADO']
-    if p.estado in ('APROBADO_TOTAL', 'APROBADO_PARCIAL') or aprobados:
-        p.estado = 'APROBADO_TOTAL' if len(aprobados) == len(p.items) else 'APROBADO_PARCIAL'
-        p.total_aprobado = max(0, round(sum(it.subtotal for it in aprobados) - float(p.descuento or 0), 2))
+    if not p.items:
+        if p.estado in ('APROBADO_TOTAL', 'APROBADO_PARCIAL'):
+            p.estado = 'PENDIENTE'
+        p.total_aprobado = 0.0
+        reg.costo_total = round(total_danos_aprobados, 2)
+    elif p.estado in ('APROBADO_TOTAL', 'APROBADO_PARCIAL') or aprobados:
+        if not aprobados:
+            p.estado = 'PENDIENTE'
+            p.total_aprobado = 0.0
+        else:
+            p.estado = 'APROBADO_TOTAL' if len(aprobados) == len(p.items) else 'APROBADO_PARCIAL'
+            p.total_aprobado = max(0, round(sum(it.subtotal for it in aprobados) - float(p.descuento or 0), 2))
         p.fecha_respuesta = datetime.now()
-        reg.costo_total = p.total_aprobado
+        reg.costo_total = round(float(p.total_aprobado or 0.0) + total_danos_aprobados, 2)
     for nota in scoped_query(db, NotaDeVenta).filter_by(id_registro=reg.id_registro, estado_pago='PENDIENTE').all():
         db.delete(nota)
     registrar_cambio_relevante_trabajo(db, reg, actor_id, 'Repuestos del presupuesto actualizados')
@@ -168,16 +188,59 @@ def sincronizar_consumo_repuestos_orden(
 def descontar_devolucion(db, reg, producto, cantidad, actor_id):
     """Conserva precios, descuentos y decisiones de los demás conceptos."""
     p = presupuesto_actual(db, reg)
-    if not p or p.estado not in ('APROBADO_TOTAL', 'APROBADO_PARCIAL'):
-        return
-    # Reducir solo unidades aprobadas; un daño adicional tiene su propio cobro.
-    restantes = cantidad
-    for it in list(reversed(p.items)):
-        if it.id_producto != producto or it.estado_aprobacion != 'APROBADO' or restantes <= 0:
-            continue
-        devolver = min(float(it.cantidad), restantes)
-        it.cantidad -= devolver
-        restantes -= devolver
-        if it.cantidad <= 0:
-            p.items.remove(it)
-    recalcular(db, reg, p, actor_id)
+    restantes = float(cantidad or 0)
+    modifico_presupuesto = False
+    if p and p.estado in ('APROBADO_TOTAL', 'APROBADO_PARCIAL'):
+        # Reducir unidades aprobadas en presupuesto; si excede, revisar daños adicionales aprobados.
+        for it in list(reversed(p.items)):
+            if it.id_producto != producto or it.estado_aprobacion != 'APROBADO' or restantes <= 0:
+                continue
+            devolver = min(float(it.cantidad), restantes)
+            it.cantidad -= devolver
+            restantes -= devolver
+            modifico_presupuesto = True
+            if it.cantidad <= 0:
+                p.items.remove(it)
+
+    danos_ajustados = []
+    total_danos_descontado = 0.0
+    if restantes >= 1:
+        danos = (
+            scoped_query(db, DanoAdicional)
+            .filter(
+                DanoAdicional.id_registro == reg.id_registro,
+                DanoAdicional.id_producto == producto,
+                DanoAdicional.estado == 'APROBADO',
+            )
+            .order_by(DanoAdicional.id_dano.desc())
+            .all()
+        )
+        for d in danos:
+            if restantes < 1:
+                break
+            d.estado = 'RECHAZADO'
+            d.fecha_respuesta = datetime.now()
+            nota_dev = 'Repuesto devuelto en taller'
+            d.observaciones_cliente = (
+                f"{d.observaciones_cliente} | {nota_dev}" if d.observaciones_cliente else nota_dev
+            )[:500]
+            total_danos_descontado += float(d.costo_estimado or 0.0)
+            danos_ajustados.append(d.id_dano)
+            restantes -= 1
+
+    if modifico_presupuesto or (p and p.estado in ('APROBADO_TOTAL', 'APROBADO_PARCIAL') and danos_ajustados):
+        recalcular(db, reg, p, actor_id)
+    elif danos_ajustados:
+        reg.costo_total = round(max(0.0, float(reg.costo_total or 0.0) - total_danos_descontado), 2)
+        for nota in scoped_query(db, NotaDeVenta).filter_by(id_registro=reg.id_registro, estado_pago='PENDIENTE').all():
+            db.delete(nota)
+        registrar_cambio_relevante_trabajo(db, reg, actor_id, 'Devolución de repuesto en daño adicional')
+        registrar_auditoria(
+            db,
+            actor_id,
+            'DANO_ADICIONAL_DEVUELTO',
+            'Registro',
+            reg.id_registro,
+            f'Orden #{reg.id_registro}: devuelto repuesto #{producto} de daño(s) {danos_ajustados}',
+        )
+        db.flush()

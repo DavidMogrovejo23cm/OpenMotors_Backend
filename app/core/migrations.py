@@ -150,6 +150,12 @@ def migrate_workshop_schema(engine: Engine) -> None:
                 connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_productos_barcode ON productos (lower(codigo_barras)) WHERE codigo_barras IS NOT NULL AND trim(codigo_barras) <> ''"))
             else:
                 logger.warning("Códigos de barras duplicados pendientes de conciliación: %s", len(duplicates))
+        if "cierres_caja" in tables:
+            open_sessions = connection.execute(text("SELECT count(*) FROM cierres_caja WHERE estado = 'ABIERTA'")).scalar() or 0
+            if open_sessions <= 1:
+                connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_cierres_caja_abierta ON cierres_caja (estado) WHERE estado = 'ABIERTA'"))
+            else:
+                logger.warning("Sesiones de caja ABIERTA duplicadas pendientes de conciliación: %s", open_sessions)
         if engine.dialect.name == "postgresql" and "vehiculos" in tables:
             cols_v = {c["name"]: c for c in inspect(connection).get_columns("vehiculos")}
             col_img = cols_v.get("ruta_imagen_vehiculo")
@@ -194,6 +200,7 @@ def migrate_finance_schema(engine: Engine) -> None:
             "motivo_anulacion": "VARCHAR(300)",
             "anulado_por": "INTEGER",
             "fecha_anulacion": "TIMESTAMP",
+            "fecha_registro": "TIMESTAMP",
         }
         for name, definition in additions.items():
             if name not in columns:

@@ -24,7 +24,7 @@ def test_retirar_reintentar_facturar_y_cobrar_no_duplica_el_consumo(api):
     request_ok(client,"POST","/api/reservas/presupuesto/1",h[2])
     assert len(client.get("/api/reservas/registro/1",headers=h[2]).json())==1
     request_ok(client,"POST","/api/detalles-factura",h[1],{"id_factura":1,"id_producto":1,"cantidad":1})
-    note=request_ok(client,"POST","/api/notas-venta/preparar",h[1],{"id_registro":1,"tarifa_hora_mecanico":0})
+    note=request_ok(client,"POST","/api/notas-venta/preparar",h[1],{"id_registro":1})
     request_ok(client,"POST",f"/api/notas-venta/{note['id_nota_venta']}/confirmar-pago",h[1],{"monto":10,"metodo_pago":"EFECTIVO","id_operacion":"cobro"})
     with Session(engine) as db:
         assert db.get(Producto,1).stock==9
@@ -102,7 +102,7 @@ def test_recorrido_integrado_hasta_la_entrega_y_portal_del_cliente(api):
     request_ok(client,"POST","/api/reparaciones/bitacora",h[2],{"id_registro":rid,"descripcion_trabajo":"Filtro instalado y probado","horas_trabajadas":1})
     request_ok(client,"POST","/api/reparaciones/control-calidad",h[2],{"id_registro":rid,"paso_inspeccion":True,"observaciones":"Prueba correcta"})
     assert client.post("/api/entregas",headers=h[1],json={"id_registro":rid,"persona_recibe":"Cliente"}).status_code==400
-    note=request_ok(client,"POST","/api/notas-venta/preparar",h[1],{"id_registro":rid,"tarifa_hora_mecanico":0})
+    note=request_ok(client,"POST","/api/notas-venta/preparar",h[1],{"id_registro":rid})
     assert note["total"]==30
     request_ok(client,"POST",f"/api/registros/{rid}/pagos",h[1],{"monto":30,"metodo_pago":"EFECTIVO","id_operacion":"pago-integrado"})
     delivered=request_ok(client,"POST","/api/entregas",h[1],{"id_registro":rid,"persona_recibe":"Cliente","firma_cliente_entrega":"/static/firma.png","kilometraje_salida":1001})

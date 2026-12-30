@@ -48,7 +48,6 @@ class PrepararCobroRequest(BaseModel):
 
     id_registro: IntSinBool = Field(..., validation_alias=AliasChoices("id_registro", "idRegistro"))
     descuento: Optional[FloatSinBool] = Field(default=None, ge=0.0, allow_inf_nan=False)
-    tarifa_hora_mecanico: Optional[FloatSinBool] = Field(default=10.0, ge=0.0, allow_inf_nan=False, validation_alias=AliasChoices("tarifa_hora_mecanico", "tarifaHoraMecanico"))
     observaciones: Optional[str] = None
 
 

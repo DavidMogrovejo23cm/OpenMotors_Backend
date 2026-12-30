@@ -26,7 +26,7 @@ def aplicar_estado(registro, nuevo: int) -> None:
     validar_transicion(registro.estado, nuevo)
     if registro.estado == nuevo:
         return
-    if nuevo == EstadoOrden.ENTREGADA and registro.costo_total > 0 and registro.estado_pago != EstadoPago.PAGADO:
+    if nuevo == EstadoOrden.ENTREGADA and float(registro.costo_total or 0) > 0 and registro.estado_pago != EstadoPago.PAGADO:
         raise BusinessValidationError("No se puede entregar una orden con saldo pendiente")
     registro.estado = nuevo
     if nuevo == EstadoOrden.FINALIZADA:

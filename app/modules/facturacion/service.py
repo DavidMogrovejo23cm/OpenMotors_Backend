@@ -37,10 +37,18 @@ class FacturaService:
 
     @staticmethod
     def crear(db: Session, payload: Any) -> Factura:
+        """Crea la cabecera de factura.
+
+        Cuando se agregan o eliminan líneas mediante `DetalleFacturaService`,
+        `costo_total` se recalcula automáticamente desde `DetalleFactura.subtotal`.
+        """
+        costo_total = float(payload.costo_total or 0.0)
+        if costo_total < 0:
+            raise BusinessValidationError("El costo total de la factura no puede ser negativo")
         nueva = Factura(
             fecha_emision=datetime.now(),
             id_usuario=payload.id_usuario,
-            costo_total=float(payload.costo_total or 0.0),
+            costo_total=round(costo_total, 2),
             cliente_nombre=payload.cliente_nombre,
             cliente_cedula=payload.cliente_cedula,
             cliente_telefono=payload.cliente_telefono,
@@ -56,13 +64,36 @@ class FacturaService:
 
     @staticmethod
     def actualizar(db: Session, id_factura: int, payload: Any) -> Factura:
-        factura = FacturaService.obtener_por_id(db, id_factura)
-        if scoped_query(db, Registro).filter(Registro.id_factura == id_factura, Registro.monto_pagado > 0).first():
+        """Actualiza datos de la factura asegurando consistencia con sus detalles.
+
+        Si existen `DetalleFactura`, recalcula `costo_total` desde sus subtotales y
+        rechaza intentos de sobrescribir `costo_total` con un valor inconsistente.
+        """
+        factura = scoped_query(db, Factura).filter(Factura.id_factura == id_factura).with_for_update(of=Factura).first()
+        if not factura:
+            raise EntityNotFoundError("Factura", id_factura)
+        reg = scoped_query(db, Registro).filter(Registro.id_factura == id_factura).with_for_update(of=Registro).first()
+        if reg and float(reg.monto_pagado or 0) > 0:
             raise BusinessValidationError("La orden tiene pagos registrados; no se puede alterar el comprobante")
         if payload.id_usuario is not None:
             factura.id_usuario = payload.id_usuario
-        if payload.costo_total is not None:
-            factura.costo_total = float(payload.costo_total)
+
+        detalles = scoped_query(db, DetalleFactura).filter(DetalleFactura.id_factura == id_factura).all()
+        if detalles:
+            total_detalles = round(max(0.0, sum(float(d.subtotal or 0.0) for d in detalles)), 2)
+            if payload.costo_total is not None and round(float(payload.costo_total), 2) != total_detalles:
+                raise BusinessValidationError(
+                    "La factura tiene detalles registrados; su total se calcula desde los detalles y no puede sobrescribirse manualmente"
+                )
+            factura.costo_total = total_detalles
+            if reg:
+                from app.modules.taller.repuestos_orden import total_danos_aprobados_orden
+                reg.costo_total = round(total_detalles + total_danos_aprobados_orden(db, reg.id_registro), 2)
+        elif payload.costo_total is not None:
+            if float(payload.costo_total) < 0:
+                raise BusinessValidationError("El costo total de la factura no puede ser negativo")
+            factura.costo_total = round(float(payload.costo_total), 2)
+
         if payload.cliente_nombre is not None:
             factura.cliente_nombre = payload.cliente_nombre
         if payload.cliente_cedula is not None:
@@ -94,37 +125,55 @@ class FacturaService:
 
     @staticmethod
     def eliminar(db: Session, id_factura: int) -> None:
-        factura = FacturaService.obtener_por_id(db, id_factura)
-        if scoped_query(db, Registro).filter(Registro.id_factura == id_factura, Registro.monto_pagado > 0).first():
-            raise BusinessValidationError("La orden tiene pagos registrados; no se puede alterar el comprobante")
-        if not scoped_query(db, Registro).filter_by(id_factura=id_factura).first():
-            from app.modules.inventario.movimientos import bloquear_productos_ordenados, mover
-            dets = scoped_query(db, DetalleFactura).filter_by(id_factura=id_factura).all()
-            prod_ids = [det.id_producto for det in dets if det.id_producto]
-            prods_map = bloquear_productos_ordenados(db, prod_ids) if prod_ids else {}
-            actor_id = db.info.get("actor").id_usuario if db.info.get("actor") else None
-            for det in dets:
-                if det.id_producto and det.id_producto in prods_map:
-                    mover(
-                        db,
-                        prods_map[det.id_producto],
-                        det.cantidad,
-                        "ANULACION_FACTURA",
-                        actor_id,
-                        motivo=f"Anulación factura #{id_factura}",
-                    )
-            if (
-                str(factura.origen_venta or "").upper() == "INVENTARIO"
-                and str(factura.metodo_pago or "").upper() == "EFECTIVO"
-                and float(factura.costo_total or 0) > 0
-            ):
-                from app.modules.finanzas.service import CajaService
-                CajaService.revertir_venta_mostrador_efectivo_si_abierta(
+        fac_peek = scoped_query(db, Factura).filter(Factura.id_factura == id_factura).first()
+        if not fac_peek:
+            raise EntityNotFoundError("Factura", id_factura)
+        if (
+            str(fac_peek.origen_venta or "").upper() == "INVENTARIO"
+            and str(fac_peek.metodo_pago or "").upper() == "EFECTIVO"
+        ):
+            from app.modules.finanzas.service import CajaService
+            CajaService.bloquear_operacion(db)
+        factura = scoped_query(db, Factura).filter(Factura.id_factura == id_factura).with_for_update(of=Factura).first()
+        if not factura:
+            raise EntityNotFoundError("Factura", id_factura)
+        reg = scoped_query(db, Registro).filter(Registro.id_factura == id_factura).with_for_update(of=Registro).first()
+        if reg:
+            if float(reg.monto_pagado or 0) > 0:
+                raise BusinessValidationError("La orden tiene pagos registrados; no se puede alterar el comprobante")
+            raise BusinessValidationError(
+                "La factura está asociada a una orden de trabajo; modifique los detalles desde la orden"
+            )
+        from app.modules.inventario.movimientos import bloquear_productos_ordenados, mover, OperacionInventario
+        dets = scoped_query(db, DetalleFactura).filter_by(id_factura=id_factura).all()
+        prod_ids = [det.id_producto for det in dets if det.id_producto]
+        prods_map = bloquear_productos_ordenados(db, prod_ids) if prod_ids else {}
+        actor_id = db.info.get("actor").id_usuario if db.info.get("actor") else None
+        for det in dets:
+            if det.id_producto and det.id_producto in prods_map:
+                mover(
                     db,
-                    id_factura=id_factura,
-                    monto=float(factura.costo_total or 0),
-                    actor_id=actor_id or 0,
+                    prods_map[det.id_producto],
+                    det.cantidad,
+                    "ANULACION_FACTURA",
+                    actor_id,
+                    motivo=f"Anulación factura #{id_factura}",
                 )
+            op_det = db.get(OperacionInventario, f"detalle:{det.id_detalle}")
+            if op_det is not None:
+                db.delete(op_det)
+        if (
+            str(factura.origen_venta or "").upper() == "INVENTARIO"
+            and str(factura.metodo_pago or "").upper() == "EFECTIVO"
+            and float(factura.costo_total or 0) > 0
+        ):
+            from app.modules.finanzas.service import CajaService
+            CajaService.revertir_venta_mostrador_efectivo_si_abierta(
+                db,
+                id_factura=id_factura,
+                monto=float(factura.costo_total or 0),
+                actor_id=actor_id or 0,
+            )
         from app.modules.sistema.auditoria import registrar_auditoria
         actor = db.info.get("actor")
         registrar_auditoria(
@@ -151,8 +200,11 @@ class DetalleFacturaService:
 
     @staticmethod
     def crear(db: Session, payload: Any) -> DetalleFactura:
-        factura = FacturaService.obtener_por_id(db, payload.id_factura)
-        if scoped_query(db, Registro).filter(Registro.id_factura == payload.id_factura, Registro.monto_pagado > 0).first():
+        factura = scoped_query(db, Factura).filter(Factura.id_factura == payload.id_factura).with_for_update(of=Factura).first()
+        if not factura:
+            raise EntityNotFoundError("Factura", payload.id_factura)
+        reg = scoped_query(db, Registro).filter(Registro.id_factura == payload.id_factura).with_for_update(of=Registro).first()
+        if reg and float(reg.monto_pagado or 0) > 0:
             raise BusinessValidationError("No se puede modificar una orden con pagos registrados")
         cantidad = int(payload.cantidad or 1)
         if cantidad <= 0:
@@ -161,10 +213,10 @@ class DetalleFacturaService:
         descripcion = (payload.descripcion or "").strip()
         es_descuento = descripcion.startswith("[DESC")
 
+        prod = None
         if payload.id_producto:
-            prod = db.query(Producto).filter(Producto.id_producto == payload.id_producto).first()
-            if not prod:
-                raise EntityNotFoundError("Producto", payload.id_producto)
+            from app.modules.inventario.movimientos import bloquear_producto
+            prod = bloquear_producto(db, payload.id_producto)
             if prod.activo is False:
                 raise BusinessValidationError(f"El producto '{prod.nombre}' está desactivado y no puede agregarse al comprobante")
             precio_unit = (
@@ -200,8 +252,7 @@ class DetalleFacturaService:
         db.add(nuevo)
         db.flush()
         if payload.id_producto:
-            from app.modules.inventario.movimientos import asegurar_consumo, bloquear_producto, mover, OperacionInventario
-            reg = scoped_query(db, Registro).filter_by(id_factura=factura.id_factura).first()
+            from app.modules.inventario.movimientos import asegurar_consumo, mover, OperacionInventario
             if reg:
                 if reg.estado in (2, 3):
                     from app.modules.taller.flujo import validar_consumo_orden
@@ -209,13 +260,13 @@ class DetalleFacturaService:
                 total = db.query(func.sum(DetalleFactura.cantidad)).filter_by(id_factura=factura.id_factura, id_producto=payload.id_producto).scalar()
                 mov = asegurar_consumo(db, reg.id_registro, payload.id_producto, int(total), "DETALLE_FACTURA", db.info.get("actor").id_usuario if db.info.get("actor") else None)
             else:
-                mov = mover(db, bloquear_producto(db, payload.id_producto), -cantidad, "DETALLE_FACTURA", db.info.get("actor").id_usuario if db.info.get("actor") else None, motivo=f"Factura #{factura.id_factura}, detalle #{nuevo.id_detalle}")
+                mov = mover(db, prod, -cantidad, "DETALLE_FACTURA", db.info.get("actor").id_usuario if db.info.get("actor") else None, motivo=f"Factura #{factura.id_factura}, detalle #{nuevo.id_detalle}")
             db.add(OperacionInventario(clave=f"detalle:{nuevo.id_detalle}", huella="detalle", resultado={"id_movimiento": mov.id_movimiento if mov else None, "id_factura": factura.id_factura}))
         db.flush()
         factura.costo_total = round(float(db.query(func.coalesce(func.sum(DetalleFactura.subtotal), 0)).filter_by(id_factura=factura.id_factura).scalar()), 2)
-        reg_sync = scoped_query(db, Registro).filter_by(id_factura=factura.id_factura).first()
-        if reg_sync:
-            reg_sync.costo_total = factura.costo_total
+        if reg:
+            from app.modules.taller.repuestos_orden import total_danos_aprobados_orden
+            reg.costo_total = round(float(factura.costo_total or 0.0) + total_danos_aprobados_orden(db, reg.id_registro), 2)
         db.commit()
         db.refresh(nuevo)
         return nuevo
@@ -226,14 +277,50 @@ class DetalleFacturaService:
         if not det:
             raise EntityNotFoundError("Detalle de factura", id_detalle)
 
-        reg = scoped_query(db, Registro).filter(Registro.id_factura == det.id_factura).first()
+        id_factura = det.id_factura
+        fac_peek = scoped_query(db, Factura).filter(Factura.id_factura == id_factura).first()
+        if (
+            fac_peek
+            and str(fac_peek.origen_venta or "").upper() == "INVENTARIO"
+            and str(fac_peek.metodo_pago or "").upper() == "EFECTIVO"
+        ):
+            from app.modules.finanzas.service import CajaService
+            CajaService.bloquear_operacion(db)
+
+        factura = (
+            scoped_query(db, Factura)
+            .filter(Factura.id_factura == id_factura)
+            .with_for_update(of=Factura)
+            .first()
+        )
+        if not factura:
+            raise EntityNotFoundError("Factura", id_factura)
+        reg = (
+            scoped_query(db, Registro)
+            .filter(Registro.id_factura == id_factura)
+            .with_for_update(of=Registro)
+            .first()
+        )
         if reg and float(reg.monto_pagado or 0) > 0:
             raise BusinessValidationError("La orden tiene pagos registrados; no se puede alterar el comprobante")
-        id_factura = det.id_factura
+        det = (
+            scoped_query(db, DetalleFactura)
+            .filter(DetalleFactura.id_detalle == id_detalle)
+            .with_for_update(of=DetalleFactura)
+            .first()
+        )
+        if not det:
+            raise EntityNotFoundError("Detalle de factura", id_detalle)
+
         id_prod = det.id_producto
         cant_det = int(det.cantidad or 0)
+        monto_eliminado = round(float(det.subtotal or 0.0), 2)
         actor_id = db.info.get("actor").id_usuario if db.info.get("actor") else None
 
+        from app.modules.inventario.movimientos import OperacionInventario
+        op_det = db.get(OperacionInventario, f"detalle:{id_detalle}")
+        if op_det is not None:
+            db.delete(op_det)
         db.delete(det)
         db.flush()
 
@@ -282,10 +369,25 @@ class DetalleFacturaService:
                         motivo=f"Reversión por eliminación de detalle #{id_detalle} en orden #{reg.id_registro}",
                     )
 
-        factura = FacturaService.obtener_por_id(db, id_factura)
-        factura.costo_total = round(float(db.query(func.coalesce(func.sum(DetalleFactura.subtotal), 0)).filter_by(id_factura=id_factura).scalar()), 2)
+        factura.costo_total = round(
+            max(0.0, float(db.query(func.coalesce(func.sum(DetalleFactura.subtotal), 0)).filter_by(id_factura=id_factura).scalar())),
+            2,
+        )
         if reg:
-            reg.costo_total = factura.costo_total
+            from app.modules.taller.repuestos_orden import total_danos_aprobados_orden
+            reg.costo_total = round(float(factura.costo_total or 0.0) + total_danos_aprobados_orden(db, reg.id_registro), 2)
+        elif (
+            str(factura.origen_venta or "").upper() == "INVENTARIO"
+            and str(factura.metodo_pago or "").upper() == "EFECTIVO"
+            and monto_eliminado > 0
+        ):
+            from app.modules.finanzas.service import CajaService
+            CajaService.revertir_venta_mostrador_efectivo_si_abierta(
+                db,
+                id_factura=id_factura,
+                monto=monto_eliminado,
+                actor_id=actor_id or 0,
+            )
         db.commit()
 
 
@@ -310,14 +412,15 @@ class NotaDeVentaService:
 
         from app.modules.taller.flujo import validar_etapa
         validar_etapa(db, reg, "cobro")
-        # Si ya existe una nota de venta en PENDIENTE, la reutilizamos o actualizamos
+        # Si ya existe una nota de venta pagada y la orden sigue pagada, la reutilizamos tal cual
         nota_existente = (
             scoped_query(db, NotaDeVenta)
             .filter(NotaDeVenta.id_registro == payload.id_registro)
             .order_by(NotaDeVenta.id_nota_venta.desc())
+            .with_for_update(of=NotaDeVenta)
             .first()
         )
-        if nota_existente and nota_existente.estado_pago in ("PARCIAL", "PAGADO"):
+        if nota_existente and nota_existente.estado_pago == "PAGADO" and reg.estado_pago == "PAGADO":
             return nota_existente.to_dict()
 
         # Datos del cliente y vehículo
@@ -331,11 +434,11 @@ class NotaDeVentaService:
         vehiculo_placa = vehiculo.placa if vehiculo else "S/P"
         vehiculo_desc = f"{vehiculo.marca} {vehiculo.modelo} ({vehiculo.anio})" if vehiculo else "Vehículo"
 
-        # Calcular horas y pago del mecánico (Proceso Fin-6)
+        # Calcular horas registradas en bitácora (sin tarifa interna por hora en cobro)
         bitacoras = scoped_query(db, BitacoraReparacion).filter(BitacoraReparacion.id_registro == reg.id_registro).all()
         horas_mec = sum(float(b.horas_trabajadas or 0.0) for b in bitacoras)
-        tarifa_hora = float(10.0 if payload.tarifa_hora_mecanico is None else payload.tarifa_hora_mecanico)
-        pago_mec = round(horas_mec * tarifa_hora, 2)
+        tarifa_hora = 0.0
+        pago_mec = 0.0
 
         # Buscar repuestos y mano de obra del presupuesto aprobado
         presupuesto = (
@@ -350,7 +453,21 @@ class NotaDeVentaService:
         costo_rep_taller = 0.0
         items_a_cobrar = []
 
-        if presupuesto and presupuesto.items:
+        presupuesto_rechazado = bool(presupuesto and str(presupuesto.estado or "").upper() == "RECHAZADO")
+        if presupuesto_rechazado:
+            diag_total = round(float(presupuesto.total_aprobado or 0.0), 2)
+            if diag_total > 0:
+                subtotal_mo += diag_total
+                items_a_cobrar.append({
+                    "tipo_item": "MANO_OBRA",
+                    "id_producto": None,
+                    "descripcion": "Diagnóstico técnico / revisión (presupuesto rechazado)",
+                    "cantidad": 1.0,
+                    "precio_unitario": diag_total,
+                    "subtotal": diag_total,
+                    "costo_unitario": 0.0,
+                })
+        elif presupuesto and presupuesto.items:
             for item in presupuesto.items:
                 if str(item.estado_aprobacion).upper() == "APROBADO":
                     cant = float(item.cantidad or 1.0)
@@ -384,6 +501,42 @@ class NotaDeVentaService:
             .filter(DanoAdicional.id_registro == reg.id_registro, DanoAdicional.estado == "APROBADO")
             .all()
         )
+        if (not presupuesto or (not presupuesto.items and not presupuesto_rechazado)) and danos_aprobados:
+            if nota_existente:
+                for it_prev in nota_existente.items:
+                    if not str(it_prev.descripcion or "").startswith("[Adicional aprobado]: "):
+                        subt_prev = round(float(it_prev.subtotal or 0.0), 2)
+                        tipo_prev = str(it_prev.tipo_item or "MANO_OBRA").upper()
+                        costo_u_prev = float(it_prev.costo_unitario or 0.0)
+                        if tipo_prev == "REPUESTO":
+                            subtotal_rep += subt_prev
+                            costo_rep_taller += round(float(it_prev.cantidad or 1.0) * costo_u_prev, 2)
+                        else:
+                            subtotal_mo += subt_prev
+                        items_a_cobrar.append({
+                            "tipo_item": tipo_prev,
+                            "id_producto": it_prev.id_producto,
+                            "descripcion": it_prev.descripcion,
+                            "cantidad": float(it_prev.cantidad or 1.0),
+                            "precio_unitario": float(it_prev.precio_unitario or 0.0),
+                            "subtotal": subt_prev,
+                            "costo_unitario": costo_u_prev,
+                        })
+            else:
+                total_danos = round(sum(float(d.costo_estimado or 0.0) for d in danos_aprobados), 2)
+                base_sin_danos = round(float(reg.costo_total or 0.0) - total_danos, 2)
+                if base_sin_danos > 0:
+                    subtotal_mo += base_sin_danos
+                    items_a_cobrar.append({
+                        "tipo_item": "MANO_OBRA",
+                        "id_producto": None,
+                        "descripcion": reg.descripcion or "Servicio de reparación automotriz",
+                        "cantidad": 1.0,
+                        "precio_unitario": base_sin_danos,
+                        "subtotal": base_sin_danos,
+                        "costo_unitario": 0.0,
+                    })
+
         for da in danos_aprobados:
             c = float(da.costo_estimado or 0.0)
             costo_u = 0.0
@@ -425,14 +578,14 @@ class NotaDeVentaService:
                 "costo_unitario": 0.0,
             })
 
+        descuento_presupuesto = 0.0 if presupuesto_rechazado else (presupuesto.descuento if presupuesto else 0.0)
         descuento = float(payload.descuento if payload.descuento is not None else
-                          (nota_existente.descuento if nota_existente else
-                           (presupuesto.descuento if presupuesto else 0.0)) or 0.0)
+                          (nota_existente.descuento if nota_existente else descuento_presupuesto) or 0.0)
         total_cobro = max(0.0, round(subtotal_rep + subtotal_mo - descuento, 2))
-        ganancia_neta = round(total_cobro - costo_rep_taller - pago_mec, 2)
+        ganancia_neta = round(total_cobro - costo_rep_taller, 2)
 
         # Crear o actualizar nota de venta
-        if nota_existente and nota_existente.estado_pago == "PENDIENTE":
+        if nota_existente and (nota_existente.estado_pago in ("PENDIENTE", "PARCIAL") or reg.estado_pago != "PAGADO"):
             nota = nota_existente
             # Limpiar items anteriores para recalcular
             nota.items.clear()
@@ -470,7 +623,7 @@ class NotaDeVentaService:
         amount = float(reg.monto_pagado or 0)
         reg.estado_pago = "PAGADO" if amount > 0 and amount == nota.total else "PARCIAL" if amount else "PENDIENTE"
         nota.estado_pago = reg.estado_pago
-        if reg.estado_pago == "PAGADO": nota.fecha_pago = reg.fecha_facturado
+        nota.fecha_pago = reg.fecha_facturado if reg.estado_pago == "PAGADO" else None
         db.flush()
 
         for it in items_a_cobrar:
@@ -500,6 +653,11 @@ class NotaDeVentaService:
         - Descuenta repuestos de bodega y Kardex (Proceso 13 y 13.1).
         - Cierra finanzas y calcula la ganancia (Proceso 14).
         """
+        metodo_norm = (payload.metodo_pago or "").strip().upper()
+        if metodo_norm == "EFECTIVO":
+            from app.modules.finanzas.service import CajaService
+            CajaService.bloquear_operacion(db)
+
         nota = scoped_query(db, NotaDeVenta).filter(NotaDeVenta.id_nota_venta == id_nota_venta).first()
         if not nota:
             raise EntityNotFoundError("Nota de Venta", id_nota_venta)
@@ -518,10 +676,11 @@ class NotaDeVentaService:
                 .first()
             )
             if prev_pago:
+                ref_norm = (payload.numero_referencia or "").strip() or None
                 if (
                     float(prev_pago.monto) != float(payload.monto_recibido or 0.0)
-                    or prev_pago.metodo != (payload.metodo_pago or "").strip().upper()
-                    or prev_pago.referencia != payload.numero_referencia
+                    or prev_pago.metodo != metodo_norm
+                    or prev_pago.referencia != ref_norm
                 ):
                     raise BusinessValidationError("La operación ya existe con otros datos de pago")
                 return {
@@ -546,7 +705,6 @@ class NotaDeVentaService:
             raise BusinessValidationError("La nota de venta ya fue pagada")
         reg.costo_total = nota.total
         monto = float(payload.monto_recibido or 0.0)
-        metodo_norm = (payload.metodo_pago or "").strip().upper()
         if not metodo_norm:
             raise BusinessValidationError("El método de pago es obligatorio")
 
@@ -561,7 +719,7 @@ class NotaDeVentaService:
         ahora = datetime.now()
         nota.estado_pago = "PAGADO"
         nota.metodo_pago = metodo_norm
-        nota.numero_referencia_pago = payload.numero_referencia
+        nota.numero_referencia_pago = (payload.numero_referencia or "").strip() or None
         nota.comprobante_url = payload.comprobante_url
         nota.fecha_pago = ahora
         nota.id_usuario_cajero = payload.id_usuario_cajero

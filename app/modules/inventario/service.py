@@ -150,10 +150,54 @@ class CategoriaService:
 class ProductoService:
     @staticmethod
     def listar_todos(db: Session, incluir_inactivos: bool = True) -> List[Producto]:
-        q = db.query(Producto)
+        items, _ = ProductoService.listar_filtrados(db, incluir_inactivos=incluir_inactivos)
+        return items
+
+    @staticmethod
+    def listar_filtrados(
+        db: Session,
+        *,
+        incluir_inactivos: bool = True,
+        q: Optional[str] = None,
+        id_categoria: Optional[int] = None,
+        marca: Optional[str] = None,
+        solo_disponibles: bool = False,
+        sin_stock: bool = False,
+        offset: int = 0,
+        limit: Optional[int] = None,
+    ) -> tuple[List[Producto], int]:
+        query = db.query(Producto)
         if not incluir_inactivos:
-            q = q.filter(Producto.activo.is_not(False))
-        return q.order_by(Producto.id_producto.asc()).all()
+            query = query.filter(Producto.activo.is_not(False))
+        if id_categoria is not None:
+            query = query.filter(Producto.id_categoria == id_categoria)
+        if marca and marca.strip():
+            query = query.filter(func.lower(func.coalesce(Producto.marca, "")).contains(marca.strip().lower()))
+        if solo_disponibles:
+            query = query.filter(Producto.activo.is_not(False), (Producto.stock - Producto.stock_reservado) > 0)
+        if sin_stock:
+            query = query.filter(or_(Producto.stock <= 0, (Producto.stock - Producto.stock_reservado) <= 0))
+        if q and q.strip():
+            tokens = [t.strip().lower() for t in q.strip().split() if t.strip()]
+            for tok in tokens:
+                query = query.filter(
+                    or_(
+                        func.lower(func.coalesce(Producto.nombre, "")).contains(tok),
+                        func.lower(func.coalesce(Producto.codigo_personal, "")).contains(tok),
+                        func.lower(func.coalesce(Producto.codigo_barras, "")).contains(tok),
+                        func.lower(func.coalesce(Producto.codigo_proveedor, "")).contains(tok),
+                        func.lower(func.coalesce(Producto.codigo_distribuidor, "")).contains(tok),
+                        func.lower(func.coalesce(Producto.marca, "")).contains(tok),
+                        func.lower(func.coalesce(Producto.descripcion, "")).contains(tok),
+                    )
+                )
+        total = query.count()
+        query = query.order_by(Producto.id_producto.asc())
+        if offset > 0:
+            query = query.offset(offset)
+        if limit is not None:
+            query = query.limit(limit)
+        return query.all(), total
 
     @staticmethod
     def obtener_por_id(db: Session, id_producto: int) -> Producto:
@@ -338,7 +382,7 @@ class ProductoService:
         return prod
 
     @staticmethod
-    def cambiar_estado(db: Session, id_producto: int, activo: bool, actor_id: int) -> Producto:
+    def cambiar_estado(db: Session, id_producto: int, activo: bool, actor_id: Optional[int]) -> Producto:
         from app.modules.inventario.movimientos import bloquear_producto
 
         prod = bloquear_producto(db, id_producto)
@@ -360,7 +404,9 @@ class ProductoService:
 
     @staticmethod
     def eliminar(db: Session, id_producto: int) -> None:
-        prod = ProductoService.obtener_por_id(db, id_producto)
+        from app.modules.inventario.movimientos import bloquear_producto
+
+        prod = bloquear_producto(db, id_producto)
         # Validar referencias ANTES de tocar archivos o eliminar
         if _producto_tiene_referencias(db, id_producto):
             raise ConflictError(
@@ -383,16 +429,31 @@ class ProductoService:
 
     @staticmethod
     def eliminar_varios(db: Session, ids: List[int]) -> None:
-        for id_prod in ids:
+        from app.modules.inventario.movimientos import bloquear_productos_ordenados
+
+        if not ids:
+            return
+        ids_unicos = sorted({int(i) for i in ids})
+        prods_map = bloquear_productos_ordenados(db, ids_unicos)
+        for id_prod in ids_unicos:
             if _producto_tiene_referencias(db, id_prod):
                 raise ConflictError("No se pueden eliminar productos con historial o referencias operativas")
+        actor = db.info.get("actor")
+        actor_id = actor.id_usuario if actor else None
         urls_a_borrar = []
-        for id_prod in ids:
-            prod = db.query(Producto).filter(Producto.id_producto == id_prod).first()
-            if prod:
-                if prod.ruta_imagenproductos and "supabase.co" in prod.ruta_imagenproductos:
-                    urls_a_borrar.append(prod.ruta_imagenproductos)
-                db.delete(prod)
+        for id_prod in ids_unicos:
+            prod = prods_map[id_prod]
+            if prod.ruta_imagenproductos and "supabase.co" in prod.ruta_imagenproductos:
+                urls_a_borrar.append(prod.ruta_imagenproductos)
+            registrar_auditoria(
+                db,
+                actor_id,
+                "PRODUCTO_ELIMINADO",
+                "Producto",
+                prod.id_producto,
+                f"Producto sin historial eliminado: {prod.codigo_personal} ({prod.nombre})",
+            )
+            db.delete(prod)
         db.commit()
         for url in urls_a_borrar:
             storage_service.delete_file(url)
@@ -445,6 +506,10 @@ class ProductoService:
                 agrupados[pid] = {"cantidad": cant, "precio_unitario": float(pu) if pu is not None else None}
 
         # Resolver datos de cliente (objeto cliente{} o campos planos)
+        if payload.id_usuario is not None:
+            if not db.query(Usuario).filter(Usuario.id_usuario == payload.id_usuario).first():
+                raise EntityNotFoundError("Usuario", payload.id_usuario)
+
         cli = payload.cliente
         cli_nombre = (cli.nombre if cli and cli.nombre else payload.cliente_nombre) or "Consumidor Final"
         cli_cedula = cli.cedula if cli and cli.cedula is not None else payload.cliente_cedula
@@ -481,7 +546,12 @@ class ProductoService:
         if prev_res is not None:
             return prev_res
 
-        # 3. Bloquear todos los productos en orden ascendente de id_producto (anti-deadlock)
+        # 3. Respetar orden global de locks anti-deadlock: Caja -> Producto
+        if metodo_pago == "EFECTIVO":
+            from app.modules.finanzas.service import CajaService
+            CajaService.bloquear_operacion(db)
+
+        # Bloquear todos los productos en orden ascendente de id_producto (anti-deadlock)
         productos_map = bloquear_productos_ordenados(db, agrupados.keys())
         # Re-verificar cache tras adquirir locks
         prev_res = cached(db, op_key, huella)
@@ -598,6 +668,21 @@ class ProductoService:
             f"[{metodo_pago or 'SIN_CLASIFICAR'}] a {nueva_factura.cliente_nombre}",
         )
 
+        alertas_stock_minimo = [
+            {
+                "id_producto": prod.id_producto,
+                "nombre": prod.nombre,
+                "codigo_personal": prod.codigo_personal,
+                "stock_actual": int(prod.stock or 0),
+                "stock_disponible": prod.stock_disponible,
+                "stock_minimo": int(prod.stock_minimo if prod.stock_minimo is not None else 2),
+                "sin_stock": prod.sin_stock,
+            }
+            for ln in lineas_preparadas
+            for prod in [ln["prod"]]
+            if prod.alerta_stock_minimo
+        ]
+
         resultado = {
             "exito": True,
             "id_factura": nueva_factura.id_factura,
@@ -608,6 +693,7 @@ class ProductoService:
             "items": items_resp,
             "productos": productos_resp,
             "producto": productos_resp[0],
+            "alertas_stock_minimo": alertas_stock_minimo,
         }
         if op_key:
             db.add(OperacionInventario(clave=op_key, huella=huella, resultado=resultado))
@@ -870,14 +956,7 @@ class KardexService:
                     func.lower(func.coalesce(MovimientoKardex.numero_factura_proveedor, "")).contains(tok),
                     func.lower(func.coalesce(MovimientoKardex.proveedor, "")).contains(tok),
                 ]
-                if tok_compact and tok_compact != tok:
-                    conds.extend([
-                        func.replace(func.lower(func.coalesce(Producto.codigo_personal, "")), "-", "").contains(tok_compact),
-                        func.replace(func.lower(func.coalesce(Producto.codigo_barras, "")), "-", "").contains(tok_compact),
-                        func.replace(func.lower(func.coalesce(MovimientoKardex.codigo_escaneado, "")), "-", "").contains(tok_compact),
-                        func.replace(func.lower(func.coalesce(MovimientoKardex.numero_factura_proveedor, "")), "-", "").contains(tok_compact),
-                    ])
-                elif tok_compact:
+                if tok_compact:
                     conds.extend([
                         func.replace(func.lower(func.coalesce(Producto.codigo_personal, "")), "-", "").contains(tok_compact),
                         func.replace(func.lower(func.coalesce(Producto.codigo_barras, "")), "-", "").contains(tok_compact),
@@ -928,42 +1007,73 @@ class KardexService:
         return [m.to_dict() for m in movs], total
 
     @staticmethod
-    def exportar_movimientos_csv(db: Session, solo_con_factura: bool = False, **filtros) -> str:
+    def exportar_movimientos_csv(db: Session, solo_con_factura: bool = False, **filtros) -> tuple[str, bool]:
         from app.core.validaciones_ec import sanitizar_celda_csv
 
-        items, _ = KardexService.listar_movimientos(
+        MAX_EXPORT_ROWS = 50000
+        BATCH_SIZE = 1000
+
+        query = KardexService._build_kardex_query(
             db,
-            limit=10000,
-            offset=0,
             solo_con_factura=solo_con_factura,
             **filtros,
         )
+        total = query.count()
+        truncado = total > MAX_EXPORT_ROWS
+        limite_total = min(total, MAX_EXPORT_ROWS)
+
+        actor = db.info.get("actor")
+        ocultar_costos = bool(
+            actor and "ADMIN" not in actor.roles and "inventario_entradas" not in actor.permisos
+        )
+
         buf = io.StringIO()
         writer = csv.writer(buf)
-        writer.writerow([
+        headers = [
             "ID", "Fecha", "Tipo", "Origen", "Producto", "SKU", "Codigo_Barras",
-            "Cantidad", "Stock_Anterior", "Stock_Nuevo", "Orden", "Usuario",
-            "Proveedor", "Factura_Proveedor", "Motivo",
-        ])
-        for m in items:
-            writer.writerow([
-                m["id_movimiento"],
-                sanitizar_celda_csv(m["fecha"]),
-                sanitizar_celda_csv(m["tipo_movimiento"]),
-                sanitizar_celda_csv(m["origen"]),
-                sanitizar_celda_csv(m["producto_nombre"] or ""),
-                sanitizar_celda_csv(m["codigo_personal"] or ""),
-                sanitizar_celda_csv(m["codigo_escaneado"] or ""),
-                m["cantidad"],
-                m["stock_anterior"],
-                m["stock_nuevo"],
-                m["id_registro"] or "",
-                sanitizar_celda_csv(m["nombre_usuario"] or ""),
-                sanitizar_celda_csv(m.get("proveedor") or ""),
-                sanitizar_celda_csv(m["numero_factura_proveedor"] or ""),
-                sanitizar_celda_csv(m["motivo"] or ""),
-            ])
-        return buf.getvalue()
+            "Cantidad", "Stock_Anterior", "Stock_Nuevo", "Precio_Unitario",
+        ]
+        if not ocultar_costos:
+            headers.extend(["Costo_Unitario", "Proveedor"])
+        headers.extend(["Orden", "Usuario", "Factura_Proveedor", "Motivo"])
+        writer.writerow(headers)
+
+        ordered_query = query.order_by(MovimientoKardex.fecha.desc(), MovimientoKardex.id_movimiento.desc())
+        offset = 0
+        while offset < limite_total:
+            batch_limit = min(BATCH_SIZE, limite_total - offset)
+            movs = ordered_query.offset(offset).limit(batch_limit).all()
+            if not movs:
+                break
+            for mov in movs:
+                m = mov.to_dict()
+                row = [
+                    m["id_movimiento"],
+                    sanitizar_celda_csv(m["fecha"]),
+                    sanitizar_celda_csv(m["tipo_movimiento"]),
+                    sanitizar_celda_csv(m["origen"]),
+                    sanitizar_celda_csv(m["producto_nombre"] or ""),
+                    sanitizar_celda_csv(m["codigo_personal"] or ""),
+                    sanitizar_celda_csv(m["codigo_escaneado"] or ""),
+                    m["cantidad"],
+                    m["stock_anterior"],
+                    m["stock_nuevo"],
+                    m.get("precio_unitario", 0.0),
+                ]
+                if not ocultar_costos:
+                    row.extend([
+                        m.get("costo_unitario", 0.0),
+                        sanitizar_celda_csv(m.get("proveedor") or ""),
+                    ])
+                row.extend([
+                    m["id_registro"] or "",
+                    sanitizar_celda_csv(m["nombre_usuario"] or ""),
+                    sanitizar_celda_csv(m["numero_factura_proveedor"] or ""),
+                    sanitizar_celda_csv(m["motivo"] or ""),
+                ])
+                writer.writerow(row)
+            offset += len(movs)
+        return buf.getvalue(), truncado
 
     @staticmethod
     def listar_alertas_stock(db: Session) -> List[Dict[str, Any]]:
@@ -992,6 +1102,8 @@ class ReservaRepuestoService:
             bloquear_producto,
             make_operation_key,
             cached,
+            construir_alerta_stock,
+            consumo_neto,
             OperacionInventario,
         )
 
@@ -1006,7 +1118,7 @@ class ReservaRepuestoService:
             return prev
 
         reg = bloquear_orden(db, payload.id_registro)
-        from app.modules.taller.flujo import validar_reserva_orden
+        from app.modules.taller.flujo import validar_reserva_orden, obtener_cupo_repuestos_aprobados
         validar_reserva_orden(db, reg)
         prod = bloquear_producto(db, payload.id_producto)
         if prod.activo is False:
@@ -1019,6 +1131,39 @@ class ReservaRepuestoService:
         cant = int(payload.cantidad or 1)
         if cant <= 0:
             raise BusinessValidationError("La cantidad a reservar debe ser mayor a cero.")
+
+        if reg.flujo_integrado:
+            budget = (
+                scoped_query(db, Presupuesto)
+                .filter_by(id_registro=reg.id_registro)
+                .order_by(Presupuesto.id_presupuesto.desc())
+                .first()
+            )
+            if budget and budget.estado in ("APROBADO_TOTAL", "APROBADO_PARCIAL", "RECHAZADO"):
+                aprobados = obtener_cupo_repuestos_aprobados(db, reg.id_registro)
+                autorizado = aprobados.get(payload.id_producto, 0)
+                if autorizado <= 0:
+                    raise BusinessValidationError(
+                        "Este repuesto no está aprobado en el presupuesto ni en un daño adicional autorizado de la orden"
+                    )
+                reservado_activo = int(
+                    db.query(func.coalesce(func.sum(ReservaRepuesto.cantidad), 0))
+                    .filter(
+                        ReservaRepuesto.id_registro == reg.id_registro,
+                        ReservaRepuesto.id_producto == payload.id_producto,
+                        ReservaRepuesto.estado == "RESERVADO",
+                    )
+                    .scalar()
+                    or 0
+                )
+                ya_cubierto = reservado_activo + consumo_neto(db, reg.id_registro, payload.id_producto)
+                if ya_cubierto + cant > autorizado:
+                    restante = max(0, autorizado - ya_cubierto)
+                    raise BusinessValidationError(
+                        f"La reserva supera la cantidad aprobada para este repuesto en la orden "
+                        f"(aprobado: {autorizado}, reservado/consumido: {ya_cubierto}, disponible por reservar: {restante})"
+                    )
+
         if prod.stock_disponible < cant:
             raise BusinessValidationError(
                 f"Stock insuficiente para '{prod.nombre}'. Disponible: {prod.stock_disponible}, solicitado: {cant}."
@@ -1037,16 +1182,25 @@ class ReservaRepuestoService:
         )
         db.add(reserva)
         db.flush()
-        result = reserva.to_dict()
+        registrar_auditoria(
+            db,
+            payload.id_usuario,
+            "RESERVA_CREADA",
+            "ReservaRepuesto",
+            reserva.id_reserva,
+            f"Reserva #{reserva.id_reserva} (x{cant} prod #{prod.id_producto}) creada para orden #{reg.id_registro}",
+        )
+        result = {**reserva.to_dict(), **construir_alerta_stock(prod)}
         if op_key:
             db.add(OperacionInventario(clave=op_key, huella=huella, resultado=result))
         db.commit()
         db.refresh(reserva)
-        return reserva.to_dict()
+        db.refresh(prod)
+        return {**reserva.to_dict(), **construir_alerta_stock(prod)}
 
     @staticmethod
     def reservar_presupuesto_aprobado(db: Session, id_presupuesto: int, id_usuario: Optional[int] = None) -> Dict[str, Any]:
-        from app.modules.inventario.movimientos import bloquear_orden, bloquear_productos_ordenados
+        from app.modules.inventario.movimientos import bloquear_orden, bloquear_productos_ordenados, construir_alerta_stock
 
         presupuesto = scoped_query(db, Presupuesto).filter(Presupuesto.id_presupuesto == id_presupuesto).first()
         if not presupuesto:
@@ -1069,6 +1223,9 @@ class ReservaRepuestoService:
                 "exito": True,
                 "mensaje": "El presupuesto no contiene repuestos aprobados pendientes de reservar.",
                 "reservas_creadas": [],
+                "alerta_stock_minimo": False,
+                "sin_stock": False,
+                "mensaje_alerta": None,
             }
 
         # Calcular cantidades faltantes por producto (evita duplicar reservas si se editó el presupuesto)
@@ -1108,6 +1265,9 @@ class ReservaRepuestoService:
                 "exito": True,
                 "mensaje": "Todos los repuestos aprobados ya se encuentran reservados o retirados.",
                 "reservas_creadas": [],
+                "alerta_stock_minimo": False,
+                "sin_stock": False,
+                "mensaje_alerta": None,
             }
 
         # Bloquear productos en orden ascendente de id_producto (anti-deadlock) y validar suma total por producto
@@ -1142,14 +1302,48 @@ class ReservaRepuestoService:
             reservas_creadas.append(nueva_reserva)
 
         db.flush()
+        for r in reservas_creadas:
+            registrar_auditoria(
+                db,
+                id_usuario,
+                "RESERVA_CREADA",
+                "ReservaRepuesto",
+                r.id_reserva,
+                f"Reserva #{r.id_reserva} (x{r.cantidad} prod #{r.id_producto}) creada desde presupuesto #{presupuesto.id_presupuesto} para orden #{presupuesto.id_registro}",
+            )
         db.commit()
         for r in reservas_creadas:
             db.refresh(r)
+
+        prods_afectados = [productos_map[pid] for pid in sorted(requerido_por_prod.keys())]
+        alerta_stock = any(p.alerta_stock_minimo for p in prods_afectados)
+        sin_stock_flag = any(p.sin_stock for p in prods_afectados)
+        mensaje_alerta = (
+            "ALERTA DE STOCK: producto(s) sin existencias disponibles tras la reserva"
+            if sin_stock_flag
+            else ("ALERTA DE STOCK: se alcanzó el mínimo en uno o más repuestos reservados" if alerta_stock else None)
+        )
+        alertas_detalle = [
+            {
+                "id_producto": p.id_producto,
+                "nombre": p.nombre,
+                "stock_actual": int(p.stock or 0),
+                "stock_disponible": p.stock_disponible,
+                "stock_minimo": int(p.stock_minimo if p.stock_minimo is not None else 2),
+                **construir_alerta_stock(p),
+            }
+            for p in prods_afectados
+            if p.alerta_stock_minimo
+        ]
 
         return {
             "exito": True,
             "mensaje": f"Se reservaron exitosamente {len(reservas_creadas)} repuestos en bodega para la orden #{presupuesto.id_registro}.",
             "reservas_creadas": [r.to_dict() for r in reservas_creadas],
+            "alerta_stock_minimo": alerta_stock,
+            "sin_stock": sin_stock_flag,
+            "mensaje_alerta": mensaje_alerta,
+            "alertas_stock_minimo": alertas_detalle,
         }
 
     @staticmethod

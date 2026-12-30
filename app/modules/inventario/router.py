@@ -84,20 +84,36 @@ def eliminar_categoria(id_categoria: int, db: Session = Depends(get_db)):
 @productos_router.get("")
 @productos_router.get("/", include_in_schema=False)
 def listar_productos(
+    response: Response,
     incluir_inactivos: bool = Query(default=True),
+    q: Optional[str] = Query(default=None),
+    id_categoria: Optional[int] = Query(default=None, ge=1),
+    marca: Optional[str] = Query(default=None),
+    solo_disponibles: bool = Query(default=False),
+    sin_stock: bool = Query(default=False),
+    offset: int = Query(default=0, ge=0),
+    limit: Optional[int] = Query(default=None, ge=1, le=1000),
     db: Session = Depends(get_db),
 ):
-    prods = ProductoService.listar_todos(db, incluir_inactivos=incluir_inactivos)
+    prods, total = ProductoService.listar_filtrados(
+        db,
+        incluir_inactivos=incluir_inactivos,
+        q=q,
+        id_categoria=id_categoria,
+        marca=marca,
+        solo_disponibles=solo_disponibles,
+        sin_stock=sin_stock,
+        offset=offset,
+        limit=limit,
+    )
+    response.headers["X-Total-Count"] = str(total)
     return [p.to_dict() for p in prods]
 
 
 @productos_router.get("/{id_producto}")
 def obtener_producto(id_producto: int, db: Session = Depends(get_db)):
-    try:
-        prod = ProductoService.obtener_por_id(db, id_producto)
-        return prod.to_dict()
-    except EntityNotFoundError:
-        return Response(status_code=status.HTTP_404_NOT_FOUND)
+    prod = ProductoService.obtener_por_id(db, id_producto)
+    return prod.to_dict()
 
 
 @productos_router.post("", status_code=status.HTTP_201_CREATED)
@@ -121,7 +137,7 @@ def cambiar_estado_producto(
 ):
     """HU-27: Desactiva o reactiva un producto sin borrar su historial."""
     actor = db.info.get("actor")
-    prod = ProductoService.cambiar_estado(db, id_producto, payload.activo, actor.id_usuario if actor else 0)
+    prod = ProductoService.cambiar_estado(db, id_producto, payload.activo, actor.id_usuario if actor else None)
     return prod.to_dict()
 
 
@@ -295,7 +311,7 @@ def exportar_kardex_csv(
     solo_con_factura: bool = Query(default=False),
     db: Session = Depends(get_db),
 ):
-    contenido = KardexService.exportar_movimientos_csv(
+    contenido, truncado = KardexService.exportar_movimientos_csv(
         db,
         id_producto=id_producto,
         tipo_movimiento=tipo_movimiento,
@@ -310,7 +326,10 @@ def exportar_kardex_csv(
     return PlainTextResponse(
         content=contenido,
         media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": 'attachment; filename="kardex_openmotors.csv"'},
+        headers={
+            "Content-Disposition": 'attachment; filename="kardex_openmotors.csv"',
+            "X-Export-Truncated": "true" if truncado else "false",
+        },
     )
 
 

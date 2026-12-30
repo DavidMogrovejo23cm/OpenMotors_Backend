@@ -141,7 +141,6 @@ def test_proceso_10_preparar_cobro_y_liquidacion(client: TestClient):
     payload = {
         "id_registro": 1,
         "descuento": 5.0,
-        "tarifa_hora_mecanico": 10.0,  # 2 horas * $10 = $20 pago mecánico
         "observaciones": "Descuento de $5 autorizado por cortesía de taller",
     }
     res = client.post("/api/notas-venta/preparar", json=payload, headers=headers)
@@ -158,9 +157,9 @@ def test_proceso_10_preparar_cobro_y_liquidacion(client: TestClient):
     assert data["total"] == 65.0
     assert data["costo_repuestos_taller"] == 20.0
     assert data["horas_mecanico"] == 2.0
-    assert data["pago_mecanico"] == 20.0
-    # Ganancia = 65 - 20 - 20 = 25.0
-    assert data["ganancia_neta_taller"] == 25.0
+    assert data["pago_mecanico"] == 0.0
+    # Ganancia = 65 - 20 = 45.0 (sin deducción de tarifa interna)
+    assert data["ganancia_neta_taller"] == 45.0
     assert len(data["items"]) == 2
 
 
@@ -208,7 +207,7 @@ def test_procesos_11_12_13_14_confirmar_pago_y_emision_nota_venta(client: TestCl
     assert data["estado_pago"] == "PAGADO"
     assert data["estado_orden"] == 2  # Estado 7: PAGADO
     assert data["resumen_financiero"]["total_ingreso"] == 65.0
-    assert data["resumen_financiero"]["ganancia_neta"] == 25.0
+    assert data["resumen_financiero"]["ganancia_neta"] == 45.0
 
     # Verificar Proceso 13.1: Alerta de stock mínimo
     assert len(data["alertas_stock_minimo"]) >= 1
@@ -230,4 +229,4 @@ def test_procesos_11_12_13_14_confirmar_pago_y_emision_nota_venta(client: TestCl
     rep_data = rep_res.json()
     assert rep_data["total_notas_cobradas"] >= 1
     assert rep_data["ingresos_totales"] >= 65.0
-    assert rep_data["ganancia_neta_taller"] >= 25.0
+    assert rep_data["ganancia_neta_taller"] >= 45.0

@@ -1,5 +1,5 @@
 from datetime import date, datetime
-from sqlalchemy import Column, Integer, String, Float, Date, DateTime, Boolean, ForeignKey
+from sqlalchemy import Column, Integer, String, Float, Date, DateTime, Boolean, ForeignKey, Index, text
 
 from app.core.database import Base
 
@@ -64,6 +64,7 @@ class PagoEmpleado(Base):
         nullable=True,
     )
     fecha_anulacion = Column("fecha_anulacion", DateTime, nullable=True)
+    fecha_registro = Column("fecha_registro", DateTime, nullable=True, default=datetime.now)
 
     def to_dict(self) -> dict:
         return {
@@ -72,6 +73,7 @@ class PagoEmpleado(Base):
             "id_empleado": self.id_empleado,
             "idEmpleado": self.id_empleado,
             "fecha": self.fecha.isoformat() if self.fecha else date.today().isoformat(),
+            "fecha_registro": self.fecha_registro.isoformat() if self.fecha_registro else None,
             "concepto": self.concepto,
             "categoria": self.categoria or self.concepto,
             "monto": round(float(self.monto or 0.0), 2),
@@ -138,6 +140,15 @@ class MovimientoCaja(Base):
 class CierreCaja(Base):
     """Sesiones de apertura y arqueo/cierre de caja (RF-37 / HU-47)."""
     __tablename__ = "cierres_caja"
+    __table_args__ = (
+        Index(
+            "uq_cierres_caja_abierta",
+            "estado",
+            unique=True,
+            postgresql_where=text("estado = 'ABIERTA'"),
+            sqlite_where=text("estado = 'ABIERTA'"),
+        ),
+    )
 
     id_cierre = Column("id_cierre", Integer, primary_key=True, index=True, autoincrement=True)
     fecha_apertura = Column("fecha_apertura", DateTime, nullable=False, default=datetime.now)

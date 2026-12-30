@@ -227,7 +227,7 @@ def _seed_bootstrap_admin(db: Session) -> None:
         return
     if len(password) < 12:
         logger.error("BOOTSTRAP_ADMIN_PASSWORD debe tener al menos 12 caracteres")
-        return
+        raise ValueError("BOOTSTRAP_ADMIN_PASSWORD debe tener al menos 12 caracteres")
 
     existe_admin = (
         db.query(UsuarioRol)

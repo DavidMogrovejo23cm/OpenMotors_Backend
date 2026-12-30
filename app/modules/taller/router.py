@@ -1,5 +1,6 @@
 from app.core.access_scope import scoped_query
 from typing import Optional, Dict, Any, Literal, List, Union
+from pydantic import BaseModel, ConfigDict, Field
 from fastapi import APIRouter, Depends, UploadFile, File, Query, Body, Response, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
@@ -660,17 +661,62 @@ def listar_entregas_realizadas(db: Session = Depends(get_db)):
 def registrar_pago_orden(id_registro: int, payload: ConfirmarPagoRequest,
                         db: Session = Depends(get_db),
                         actor: CurrentUser = Depends(require_roles("ADMIN"))):
+    from app.modules.taller.estados import EstadoPago
+    from app.modules.taller.flujo import validar_etapa, obtener_cupo_repuestos_aprobados
+    from app.modules.inventario.movimientos import asegurar_consumo
+
+    metodo_norm = (payload.metodo_pago or "").strip().upper()
+    if metodo_norm == "EFECTIVO":
+        from app.modules.finanzas.service import CajaService
+        CajaService.bloquear_operacion(db)
+
     reg = scoped_query(db, Registro).filter(Registro.id_registro == id_registro).with_for_update(of=Registro).first()
     if not reg:
         raise EntityNotFoundError("Orden", id_registro)
+    if reg.flujo_integrado:
+        validar_etapa(db, reg, "cobro")
     nota = scoped_query(db, NotaDeVenta).filter(NotaDeVenta.id_registro == id_registro).order_by(NotaDeVenta.id_nota_venta.desc()).first()
     if nota:
         from app.modules.facturacion.service import NotaDeVentaService
         payload.id_usuario_cajero = actor.id_usuario
         NotaDeVentaService.confirmar_pago(db, nota.id_nota_venta, payload)
+        db.refresh(reg)
+        if reg.estado_pago == EstadoPago.PAGADO:
+            cupo = obtener_cupo_repuestos_aprobados(db, reg.id_registro)
+            hubo_consumo = False
+            for pid, qty in sorted(cupo.items()):
+                if qty > 0:
+                    mov = asegurar_consumo(
+                        db,
+                        reg.id_registro,
+                        pid,
+                        qty,
+                        "COBRO_ORDEN",
+                        actor.id_usuario,
+                        cerrar_reservas=True,
+                        permitir_en_cobro=True,
+                    )
+                    if mov is not None:
+                        hubo_consumo = True
+            if hubo_consumo:
+                db.commit()
     else:
         reg.costo_total = RegistroService.construir_listado_dto(db, reg)["costo_total"]
         registrar_abono(db, reg, payload.monto_recibido, payload.metodo_pago, actor.id_usuario, payload.numero_referencia, payload.id_operacion)
+        if reg.estado_pago == EstadoPago.PAGADO:
+            cupo = obtener_cupo_repuestos_aprobados(db, reg.id_registro)
+            for pid, qty in sorted(cupo.items()):
+                if qty > 0:
+                    asegurar_consumo(
+                        db,
+                        reg.id_registro,
+                        pid,
+                        qty,
+                        "COBRO_ORDEN",
+                        actor.id_usuario,
+                        cerrar_reservas=True,
+                        permitir_en_cobro=True,
+                    )
         db.commit()
     db.refresh(reg)
     return RegistroService.construir_listado_dto(db, reg)
@@ -681,12 +727,13 @@ def obtener_flujo_orden(id_registro: int, db: Session = Depends(get_db)):
     from app.modules.inventario.service import ReservaRepuestoService
     actor = db.info.get("actor")
     es_staff = bool(actor and actor.roles.intersection({"ADMIN", "MECANICO"}))
+    puede_ver_costos = bool(actor and ("ADMIN" in actor.roles or "inventario_entradas" in actor.permisos))
     reg = RegistroService.obtener_por_id_dto(db, id_registro)
     from app.modules.taller.aceite_orden import cambio_aceite_solicitado
     from app.modules.mantenimiento.service import MantenimientoService
     orden = scoped_query(db, Registro).filter_by(id_registro=id_registro).first()
     ultimo_aceite = MantenimientoService.obtener_ultimo_cambio_aceite(db, orden.id_vehiculo)
-    repuestos_orden = obtener_repuestos_consumidos_orden(db, id_registro, ocultar_costos=(not es_staff))
+    repuestos_orden = obtener_repuestos_consumidos_orden(db, id_registro, ocultar_costos=(not puede_ver_costos))
     return {
         "registro": reg,
         "cambio_aceite_solicitado": cambio_aceite_solicitado(db, orden),
@@ -791,6 +838,13 @@ def listar_recomendaciones_orden(id_registro: int, db: Session = Depends(get_db)
     return RecomendacionOrdenService.listar_por_registro(db, id_registro)
 
 
+class RecomendacionOrdenUpdate(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    prioridad: Optional[Literal["INFORMATIVA", "PREVENTIVA", "URGENTE"]] = None
+    descripcion: Optional[str] = Field(default=None, min_length=3, max_length=1000)
+
+
 @registros_router.post("/{id_registro}/recomendaciones", status_code=status.HTTP_201_CREATED)
 def crear_recomendacion_orden(
     id_registro: int,
@@ -799,6 +853,28 @@ def crear_recomendacion_orden(
     actor: CurrentUser = Depends(require_roles("ADMIN", "MECANICO")),
 ):
     return RecomendacionOrdenService.crear(db, id_registro, payload, actor.id_usuario)
+
+
+@registros_router.put("/{id_registro}/recomendaciones/{id_recomendacion}")
+def actualizar_recomendacion_orden(
+    id_registro: int,
+    id_recomendacion: int,
+    payload: RecomendacionOrdenUpdate,
+    db: Session = Depends(get_db),
+    actor: CurrentUser = Depends(require_roles("ADMIN", "MECANICO")),
+):
+    return RecomendacionOrdenService.actualizar(db, id_registro, id_recomendacion, payload, actor.id_usuario)
+
+
+@registros_router.delete("/{id_registro}/recomendaciones/{id_recomendacion}", status_code=status.HTTP_204_NO_CONTENT)
+def eliminar_recomendacion_orden(
+    id_registro: int,
+    id_recomendacion: int,
+    db: Session = Depends(get_db),
+    actor: CurrentUser = Depends(require_roles("ADMIN", "MECANICO")),
+):
+    RecomendacionOrdenService.eliminar(db, id_registro, id_recomendacion, actor.id_usuario)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @registros_router.get("/vehiculo/{id_vehiculo}/recomendaciones")
